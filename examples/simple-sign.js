@@ -3,7 +3,7 @@ import pkcs11 from 'k6/x/pkcs11';
 
 export const options = {
   vus: 1,
-  duration: '10s',
+  duration: '5s',
 };
 
 // Per-VU state - initialized once per VU

@@ -4,9 +4,19 @@ import (
 	"encoding/base64"
 	"fmt"
 	"runtime"
+	"sync"
 
 	"github.com/miekg/pkcs11"
 	"go.k6.io/k6/js/modules"
+)
+
+// Global state for PKCS#11 library management
+var (
+	globalCtxMutex   sync.RWMutex
+	globalCtxMap     = make(map[string]*pkcs11.Ctx)
+	globalInitMap    = make(map[string]bool)
+	globalLoginMutex sync.Mutex
+	globalLoginMap   = make(map[string]map[uint]bool) // libPath -> slotID -> logged in
 )
 
 // PKCS11 represents a PKCS#11 context for a VU
@@ -31,6 +41,35 @@ type Object struct {
 	objClass uint
 }
 
+// getOrCreateGlobalCtx gets or creates a global PKCS#11 context for the given library path
+func getOrCreateGlobalCtx(libPath string) *pkcs11.Ctx {
+	globalCtxMutex.Lock()
+	defer globalCtxMutex.Unlock()
+
+	// Check if context already exists
+	if ctx, exists := globalCtxMap[libPath]; exists {
+		return ctx
+	}
+
+	// Create new context
+	ctx := pkcs11.New(libPath)
+	if ctx == nil {
+		panic(fmt.Sprintf("Failed to load PKCS#11 library: %s", libPath))
+	}
+
+	// Initialize only if not already initialized
+	if !globalInitMap[libPath] {
+		err := ctx.Initialize()
+		if err != nil {
+			panic(fmt.Sprintf("Failed to initialize PKCS#11: %v", err))
+		}
+		globalInitMap[libPath] = true
+	}
+
+	globalCtxMap[libPath] = ctx
+	return ctx
+}
+
 // NewPKCS11 creates a new PKCS#11 instance
 func NewPKCS11(vu modules.VU, libPath, pin string) *PKCS11 {
 	p := &PKCS11{
@@ -39,18 +78,8 @@ func NewPKCS11(vu modules.VU, libPath, pin string) *PKCS11 {
 		pin:     pin,
 	}
 
-	// Initialize PKCS#11 library
-	ctx := pkcs11.New(libPath)
-	if ctx == nil {
-		panic(fmt.Sprintf("Failed to load PKCS#11 library: %s", libPath))
-	}
-
-	err := ctx.Initialize()
-	if err != nil {
-		panic(fmt.Sprintf("Failed to initialize PKCS#11: %v", err))
-	}
-
-	p.ctx = ctx
+	// Get or create global context (thread-safe)
+	p.ctx = getOrCreateGlobalCtx(libPath)
 
 	// Set finalizer to ensure cleanup
 	runtime.SetFinalizer(p, (*PKCS11).finalize)
@@ -73,10 +102,32 @@ func (p *PKCS11) OpenSession(slotID uint) *Session {
 
 // Login performs user login to the token (exported for JavaScript)
 func (p *PKCS11) Login(session *Session, userType uint, pin string) {
+	globalLoginMutex.Lock()
+	defer globalLoginMutex.Unlock()
+
+	// Initialize slot map if it doesn't exist
+	if globalLoginMap[p.libPath] == nil {
+		globalLoginMap[p.libPath] = make(map[uint]bool)
+	}
+
+	// Check if already logged in for this slot
+	if globalLoginMap[p.libPath][session.slotID] {
+		// Already logged in, skip
+		return
+	}
+
 	err := p.ctx.Login(session.handle, userType, pin)
 	if err != nil {
+		// If already logged in, that's okay for our use case
+		if err.Error() == "pkcs11: 0x100: CKR_USER_ALREADY_LOGGED_IN" {
+			globalLoginMap[p.libPath][session.slotID] = true
+			return
+		}
 		panic(fmt.Sprintf("Failed to login: %v", err))
 	}
+
+	// Mark as logged in
+	globalLoginMap[p.libPath][session.slotID] = true
 }
 
 // FindObject finds a PKCS#11 object by label and type (exported for JavaScript)
@@ -220,16 +271,18 @@ func (p *PKCS11) Decrypt(session *Session, key *Object, mechanism uint, cipherte
 // CloseSession closes a PKCS#11 session (exported for JavaScript)
 func (p *PKCS11) CloseSession(session *Session) {
 	if session != nil {
-		p.ctx.Logout(session.handle)
+		// Note: We don't logout here since login state is shared globally
+		// and other VUs might still be using the same slot
 		p.ctx.CloseSession(session.handle)
 	}
 }
 
 // Close finalizes the PKCS#11 context (exported for JavaScript)
 func (p *PKCS11) Close() {
+	// Note: We don't finalize the global context here since it's shared
+	// The global context will be cleaned up when the process exits
+	// We only clean up the VU-specific reference
 	if p.ctx != nil {
-		p.ctx.Finalize()
-		p.ctx.Destroy()
 		p.ctx = nil
 	}
 	runtime.SetFinalizer(p, nil)
@@ -238,4 +291,23 @@ func (p *PKCS11) Close() {
 // finalize is called by the garbage collector
 func (p *PKCS11) finalize() {
 	p.Close()
+}
+
+// CleanupGlobalState cleans up global PKCS#11 state (for testing/cleanup)
+func CleanupGlobalState() {
+	globalCtxMutex.Lock()
+	globalLoginMutex.Lock()
+	defer globalCtxMutex.Unlock()
+	defer globalLoginMutex.Unlock()
+
+	for libPath, ctx := range globalCtxMap {
+		if ctx != nil && globalInitMap[libPath] {
+			ctx.Finalize()
+			ctx.Destroy()
+		}
+	}
+
+	globalCtxMap = make(map[string]*pkcs11.Ctx)
+	globalInitMap = make(map[string]bool)
+	globalLoginMap = make(map[string]map[uint]bool)
 }
