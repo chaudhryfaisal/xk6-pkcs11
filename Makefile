@@ -7,7 +7,7 @@ SOFTHSM_LIB_PATH := /usr/lib/softhsm/libsofthsm2.so
 K6_BINARY := ./k6
 
 # Default target
-all: setup-softhsm build example
+all: generate-test-keys build example
 
 # Install system dependencies
 install-deps:
@@ -38,7 +38,7 @@ setup-softhsm:
 	@echo "Configuration file: $(SOFTHSM_CONF_PATH)"
 
 # Generate test keys in SoftHSM
-generate-test-keys:
+generate-test-keys: setup-softhsm
 	@echo "Generating test keys in SoftHSM..."
 	@export SOFTHSM2_CONF=$(SOFTHSM_CONF_PATH) && \
 		pkcs11-tool --module $(SOFTHSM_LIB_PATH) --login --pin 1234 \
@@ -46,6 +46,9 @@ generate-test-keys:
 	@export SOFTHSM2_CONF=$(SOFTHSM_CONF_PATH) && \
 		pkcs11-tool --module $(SOFTHSM_LIB_PATH) --login --pin 1234 \
 		--keypairgen --key-type EC:secp256r1 --label "test-ec-key" --id 02
+	@export SOFTHSM2_CONF=$(SOFTHSM_CONF_PATH) && \
+		pkcs11-tool --module $(SOFTHSM_LIB_PATH) --login --pin 1234 \
+		--keygen --key-type AES:32 --label "test-aes-key" --id 03
 	@echo "Test keys generated successfully"
 
 # List objects in SoftHSM (for debugging)
@@ -77,6 +80,12 @@ example: build
 	@export SOFTHSM2_CONF=$(SOFTHSM_CONF_PATH) && \
 		$(K6_BINARY) run examples/simple-sign.js
 
+# Run comprehensive example
+comprehensive: build
+	@echo "Running comprehensive example..."
+	@export SOFTHSM2_CONF=$(SOFTHSM_CONF_PATH) && \
+		$(K6_BINARY) run examples/comprehensive-test.js
+
 # Run multi-VU benchmark example
 benchmark: build
 	@echo "Running multi-VU benchmark..."
@@ -92,7 +101,7 @@ clean:
 	@rm -f *.log
 
 # Development setup (install deps + setup softhsm + generate keys)
-dev-setup: install-deps setup-softhsm generate-test-keys
+dev-setup: install-deps generate-test-keys
 	@echo "Development environment setup complete!"
 	@echo ""
 	@echo "Next steps:"
