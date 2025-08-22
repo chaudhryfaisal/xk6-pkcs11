@@ -33,8 +33,15 @@ function initializeVU() {
     // Initialize PKCS#11 once per VU (not per iteration)
     vuState.pkcs11Instance = pkcs11.init('/usr/lib/softhsm/libsofthsm2.so', '1234');
     
-    // Open session on slot 1603888993 (once per VU)
-    vuState.session = vuState.pkcs11Instance.openSession(1603888993);
+    // Get available slots and use the first one with a token
+    const slots = vuState.pkcs11Instance.getSlots();
+    if (slots.length === 0) {
+      throw new Error('No slots with tokens found');
+    }
+    const slotID = slots[0];
+    
+    // Open session (once per VU)
+    vuState.session = vuState.pkcs11Instance.openSession(slotID);
     
     // Login as user (once per VU)
     vuState.pkcs11Instance.login(vuState.session, pkcs11.CKU_USER, '1234');

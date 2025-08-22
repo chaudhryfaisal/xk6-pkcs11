@@ -87,6 +87,15 @@ func NewPKCS11(vu modules.VU, libPath, pin string) *PKCS11 {
 	return p
 }
 
+// GetSlots returns a list of available slots with tokens (exported for JavaScript)
+func (p *PKCS11) GetSlots() []uint {
+	slots, err := p.ctx.GetSlotList(true) // true = only slots with tokens
+	if err != nil {
+		panic(fmt.Sprintf("Failed to get slot list: %v", err))
+	}
+	return slots
+}
+
 // OpenSession opens a new PKCS#11 session (exported for JavaScript)
 func (p *PKCS11) OpenSession(slotID uint) *Session {
 	sessionHandle, err := p.ctx.OpenSession(slotID, pkcs11.CKF_SERIAL_SESSION|pkcs11.CKF_RW_SESSION)
