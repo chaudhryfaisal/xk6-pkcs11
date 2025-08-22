@@ -16,8 +16,8 @@ type RootModule struct{}
 // NewModuleInstance implements the modules.Module interface to return
 // a new instance for each VU.
 func (*RootModule) NewModuleInstance(vu modules.VU) modules.Instance {
-	// Create a new metrics registry for this module instance
-	registry := metrics.NewRegistry()
+	// Use the VU's InitEnv registry to ensure metrics are properly collected
+	registry := vu.InitEnv().Registry
 	
 	// Initialize PKCS11 metrics
 	pkcs11Metrics := NewPKCS11Metrics(registry)

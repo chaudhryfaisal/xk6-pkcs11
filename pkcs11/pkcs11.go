@@ -445,14 +445,69 @@ func (p *PKCS11) Encrypt(session *Session, key *Object, mechanism uint, data str
 		mech = []*pkcs11.Mechanism{pkcs11.NewMechanism(mechanism, nil)}
 	}
 
-	err := p.ctx.EncryptInit(session.handle, mech, key.handle)
-	if err != nil {
-		panic(fmt.Sprintf("Failed to initialize encryption: %v", err))
+	dataBytes := []byte(data)
+	dataSize := len(dataBytes)
+	
+	var ciphertext []byte
+	var err error
+	
+	// Common tags for both operations
+	baseTags := map[string]string{
+		"lib_path":   p.libPath,
+		"slot_id":    fmt.Sprintf("%d", session.slotID),
+		"mechanism":  fmt.Sprintf("%d", mechanism),
+		"key_type":   fmt.Sprintf("%d", key.keyType),
+		"key_label":  key.label,
 	}
 
-	ciphertext, err := p.ctx.Encrypt(session.handle, []byte(data))
-	if err != nil {
-		panic(fmt.Sprintf("Failed to encrypt data: %v", err))
+	// Measure EncryptInit operation
+	encryptInitTags := make(map[string]string)
+	for k, v := range baseTags {
+		encryptInitTags[k] = v
+	}
+	encryptInitTags["operation"] = "encrypt_init"
+	
+	measureErr := MeasureDuration(
+		p.vu.Context(),
+		p.vu.State().Samples,
+		p.registry,
+		p.metrics.EncryptInitCount,
+		p.metrics.EncryptInitDuration,
+		encryptInitTags,
+		func() error {
+			err = p.ctx.EncryptInit(session.handle, mech, key.handle)
+			return err
+		},
+	)
+	
+	if measureErr != nil {
+		panic(fmt.Sprintf("Failed to initialize encryption: %v", measureErr))
+	}
+
+	// Measure Encrypt operation with data size
+	encryptTags := make(map[string]string)
+	for k, v := range baseTags {
+		encryptTags[k] = v
+	}
+	encryptTags["operation"] = "encrypt"
+	
+	measureErr = MeasureDurationWithDataSize(
+		p.vu.Context(),
+		p.vu.State().Samples,
+		p.registry,
+		p.metrics.EncryptCount,
+		p.metrics.EncryptDuration,
+		p.metrics.EncryptDataSize,
+		encryptTags,
+		dataSize,
+		func() error {
+			ciphertext, err = p.ctx.Encrypt(session.handle, dataBytes)
+			return err
+		},
+	)
+	
+	if measureErr != nil {
+		panic(fmt.Sprintf("Failed to encrypt data: %v", measureErr))
 	}
 
 	return base64.StdEncoding.EncodeToString(ciphertext)
@@ -475,15 +530,68 @@ func (p *PKCS11) Decrypt(session *Session, key *Object, mechanism uint, cipherte
 	if err != nil {
 		panic(fmt.Sprintf("Failed to decode ciphertext: %v", err))
 	}
-
-	err = p.ctx.DecryptInit(session.handle, mech, key.handle)
-	if err != nil {
-		panic(fmt.Sprintf("Failed to initialize decryption: %v", err))
+	
+	dataSize := len(ciphertextBytes)
+	
+	var plaintext []byte
+	
+	// Common tags for both operations
+	baseTags := map[string]string{
+		"lib_path":   p.libPath,
+		"slot_id":    fmt.Sprintf("%d", session.slotID),
+		"mechanism":  fmt.Sprintf("%d", mechanism),
+		"key_type":   fmt.Sprintf("%d", key.keyType),
+		"key_label":  key.label,
 	}
 
-	plaintext, err := p.ctx.Decrypt(session.handle, ciphertextBytes)
-	if err != nil {
-		panic(fmt.Sprintf("Failed to decrypt data: %v", err))
+	// Measure DecryptInit operation
+	decryptInitTags := make(map[string]string)
+	for k, v := range baseTags {
+		decryptInitTags[k] = v
+	}
+	decryptInitTags["operation"] = "decrypt_init"
+	
+	measureErr := MeasureDuration(
+		p.vu.Context(),
+		p.vu.State().Samples,
+		p.registry,
+		p.metrics.DecryptInitCount,
+		p.metrics.DecryptInitDuration,
+		decryptInitTags,
+		func() error {
+			err = p.ctx.DecryptInit(session.handle, mech, key.handle)
+			return err
+		},
+	)
+	
+	if measureErr != nil {
+		panic(fmt.Sprintf("Failed to initialize decryption: %v", measureErr))
+	}
+
+	// Measure Decrypt operation with data size
+	decryptTags := make(map[string]string)
+	for k, v := range baseTags {
+		decryptTags[k] = v
+	}
+	decryptTags["operation"] = "decrypt"
+	
+	measureErr = MeasureDurationWithDataSize(
+		p.vu.Context(),
+		p.vu.State().Samples,
+		p.registry,
+		p.metrics.DecryptCount,
+		p.metrics.DecryptDuration,
+		p.metrics.DecryptDataSize,
+		decryptTags,
+		dataSize,
+		func() error {
+			plaintext, err = p.ctx.Decrypt(session.handle, ciphertextBytes)
+			return err
+		},
+	)
+	
+	if measureErr != nil {
+		panic(fmt.Sprintf("Failed to decrypt data: %v", measureErr))
 	}
 
 	return string(plaintext)
