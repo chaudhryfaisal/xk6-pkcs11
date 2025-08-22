@@ -49,6 +49,9 @@ generate-test-keys: setup-softhsm
 	@export SOFTHSM2_CONF=$(SOFTHSM_CONF_PATH) && \
 		pkcs11-tool --module $(SOFTHSM_LIB_PATH) --login --pin 1234 \
 		--keygen --key-type AES:32 --label "test-aes-key" --id 03
+	@export SOFTHSM2_CONF=$(SOFTHSM_CONF_PATH) && \
+		pkcs11-tool --module $(SOFTHSM_LIB_PATH) --login --pin 1234 \
+		--keygen --key-type GENERIC:32 --label "test-hmac-key" --id 04
 	@echo "Test keys generated successfully"
 
 # List objects in SoftHSM (for debugging)
@@ -71,26 +74,22 @@ test:
 # Run integration tests with SoftHSM
 integration-test: build
 	@echo "Running integration tests..."
-	@export SOFTHSM2_CONF=$(SOFTHSM_CONF_PATH) && \
-		$(K6_BINARY) run examples/simple-sign.js
+	@export SOFTHSM2_CONF=$(SOFTHSM_CONF_PATH) && $(K6_BINARY) run examples/simple-sign.js
 
 # Run simple example
 example: build
 	@echo "Running simple signing example..."
-	@export SOFTHSM2_CONF=$(SOFTHSM_CONF_PATH) && \
-		$(K6_BINARY) run examples/simple-sign.js
+	@export SOFTHSM2_CONF=$(SOFTHSM_CONF_PATH) && $(K6_BINARY) run examples/simple-sign.js
 
 # Run comprehensive example
 comprehensive: build
 	@echo "Running comprehensive example..."
-	@export SOFTHSM2_CONF=$(SOFTHSM_CONF_PATH) && \
-		$(K6_BINARY) run examples/comprehensive-test.js
+	@export SOFTHSM2_CONF=$(SOFTHSM_CONF_PATH) && $(K6_BINARY) run examples/comprehensive-test.js
 
 # Run multi-VU benchmark example
 benchmark: build
 	@echo "Running multi-VU benchmark..."
-	@export SOFTHSM2_CONF=$(SOFTHSM_CONF_PATH) && \
-		$(K6_BINARY) run examples/multi-vu-benchmark.js
+	@export SOFTHSM2_CONF=$(SOFTHSM_CONF_PATH) && $(K6_BINARY) run examples/multi-vu-benchmark.js
 
 # Clean build artifacts
 clean:

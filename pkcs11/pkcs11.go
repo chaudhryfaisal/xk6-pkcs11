@@ -657,6 +657,206 @@ func (p *PKCS11) Decrypt(session *Session, key *Object, mechanism uint, cipherte
 	return string(plaintext)
 }
 
+// Digest computes a message digest (hash) of the given data (exported for JavaScript)
+func (p *PKCS11) Digest(session *Session, mechanism uint, data string) string {
+	if p.ctx == nil {
+		panic("PKCS#11 not initialized")
+	}
+	
+	// Initialize digest operation
+	p.DigestInit(session, mechanism)
+	
+	// Update with data
+	p.DigestUpdate(session, data)
+	
+	// Finalize and get result
+	return p.DigestFinal(session)
+}
+
+// DigestInit initializes a message digest operation (exported for JavaScript)
+func (p *PKCS11) DigestInit(session *Session, mechanism uint) {
+	if p.ctx == nil {
+		panic("PKCS#11 not initialized")
+	}
+
+	tags := map[string]string{
+		"lib_path":   p.libPath,
+		"slot_id":    fmt.Sprintf("%d", session.slotID),
+		"mechanism":  fmt.Sprintf("0x%08X", mechanism),
+		"operation":  "digest_init",
+	}
+
+	measureErr := MeasureDuration(
+		p.vu.Context(),
+		p.vu.State().Samples,
+		p.registry,
+		p.metrics.DigestInitCount, p.metrics.DigestInitDuration,
+		tags,
+		func() error {
+			return p.ctx.DigestInit(session.handle, []*pkcs11.Mechanism{{Mechanism: mechanism}})
+		},
+	)
+	
+	if measureErr != nil {
+		panic(fmt.Sprintf("digest init failed: %v", measureErr))
+	}
+}
+
+// DigestUpdate continues a multiple-part digest operation (exported for JavaScript)
+func (p *PKCS11) DigestUpdate(session *Session, data string) {
+	if p.ctx == nil {
+		panic("PKCS#11 not initialized")
+	}
+
+	dataBytes := []byte(data)
+	
+	tags := map[string]string{
+		"lib_path":  p.libPath,
+		"slot_id":   fmt.Sprintf("%d", session.slotID),
+		"operation": "digest_update",
+	}
+	
+	measureErr := MeasureDurationWithDataSize(
+		p.vu.Context(),
+		p.vu.State().Samples,
+		p.registry,
+		p.metrics.DigestUpdateCount, p.metrics.DigestUpdateDuration, p.metrics.DigestDataSize,
+		tags,
+		len(dataBytes),
+		func() error {
+			return p.ctx.DigestUpdate(session.handle, dataBytes)
+		},
+	)
+	
+	if measureErr != nil {
+		panic(fmt.Sprintf("digest update failed: %v", measureErr))
+	}
+}
+
+// DigestFinal finishes a multiple-part digest operation (exported for JavaScript)
+func (p *PKCS11) DigestFinal(session *Session) string {
+	if p.ctx == nil {
+		panic("PKCS#11 not initialized")
+	}
+
+	var digestBytes []byte
+	var err error
+	
+	tags := map[string]string{
+		"lib_path":  p.libPath,
+		"slot_id":   fmt.Sprintf("%d", session.slotID),
+		"operation": "digest_final",
+	}
+	
+	measureErr := MeasureDuration(
+		p.vu.Context(),
+		p.vu.State().Samples,
+		p.registry,
+		p.metrics.DigestFinalCount, p.metrics.DigestFinalDuration,
+		tags,
+		func() error {
+			digestBytes, err = p.ctx.DigestFinal(session.handle)
+			return err
+		},
+	)
+	
+	if measureErr != nil {
+		panic(fmt.Sprintf("digest final failed: %v", measureErr))
+	}
+
+	// Track output data
+	MeasureDataInOut(p.vu.Context(), p.vu.State().Samples, p.registry,
+		nil, p.metrics.DigestDataOut,
+		nil, p.metrics.DataOutTotal,
+		tags,
+		0, len(digestBytes),
+	)
+
+	return base64.StdEncoding.EncodeToString(digestBytes)
+}
+
+// Hmac computes an HMAC of the given data using the specified key (exported for JavaScript)
+func (p *PKCS11) Hmac(session *Session, key *Object, mechanism uint, data string) string {
+	if p.ctx == nil {
+		panic("PKCS#11 not initialized")
+	}
+
+	dataBytes := []byte(data)
+	
+	// Measure the HMAC operation
+	var hmacBytes []byte
+	var err error
+	
+	// Common tags for both operations
+	baseTags := map[string]string{
+		"lib_path":   p.libPath,
+		"slot_id":    fmt.Sprintf("%d", session.slotID),
+		"mechanism":  fmt.Sprintf("0x%08X", mechanism),
+		"key_type":   fmt.Sprintf("%d", key.keyType),
+		"key_label":  key.label,
+	}
+
+	// Measure SignInit operation for HMAC
+	hmacInitTags := make(map[string]string)
+	for k, v := range baseTags {
+		hmacInitTags[k] = v
+	}
+	hmacInitTags["operation"] = "hmac_init"
+	
+	measureErr := MeasureDuration(
+		p.vu.Context(),
+		p.vu.State().Samples,
+		p.registry,
+		p.metrics.HMACInitCount, p.metrics.HMACInitDuration,
+		hmacInitTags,
+		func() error {
+			err = p.ctx.SignInit(session.handle, []*pkcs11.Mechanism{{Mechanism: mechanism}}, key.handle)
+			return err
+		},
+	)
+	
+	if measureErr != nil {
+		panic(fmt.Sprintf("HMAC init failed: %v", measureErr))
+	}
+
+	// Measure Sign operation for HMAC with data size
+	hmacTags := make(map[string]string)
+	for k, v := range baseTags {
+		hmacTags[k] = v
+	}
+	hmacTags["operation"] = "hmac"
+	
+	measureErr = MeasureDurationWithDataInOut(
+		p.vu.Context(),
+		p.vu.State().Samples,
+		p.registry,
+		p.metrics.HMACCount, p.metrics.HMACDuration,
+		p.metrics.HMACDataIn, p.metrics.HMACDataOut,
+		p.metrics.DataInTotal, p.metrics.DataOutTotal,
+		hmacTags,
+		len(dataBytes), 0, // dataOutSize will be updated after operation
+		func() error {
+			// Use Sign operation for HMAC (HMAC is a type of signing operation in PKCS#11)
+			hmacBytes, err = p.ctx.Sign(session.handle, dataBytes)
+			return err
+		},
+	)
+	
+	if measureErr != nil {
+		panic(fmt.Sprintf("HMAC operation failed: %v", measureErr))
+	}
+
+	// Update the data out size metric
+	MeasureDataInOut(p.vu.Context(), p.vu.State().Samples, p.registry,
+		nil, p.metrics.HMACDataOut,
+		nil, p.metrics.DataOutTotal,
+		hmacTags,
+		0, len(hmacBytes),
+	)
+
+	return base64.StdEncoding.EncodeToString(hmacBytes)
+}
+
 // CloseSession closes a PKCS#11 session (exported for JavaScript)
 func (p *PKCS11) CloseSession(session *Session) {
 	if session != nil {

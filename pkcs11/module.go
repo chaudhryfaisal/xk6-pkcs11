@@ -56,9 +56,10 @@ func (mi *ModuleInstance) Exports() modules.Exports {
 			"CKO_SECRET_KEY":  uint(4),
 			
 			// Key types
-			"CKK_RSA": uint(0),
-			"CKK_EC":  uint(3),
-			"CKK_AES": uint(31),
+			"CKK_RSA":     uint(0),
+			"CKK_EC":      uint(3),
+			"CKK_AES":     uint(31),
+			"CKK_GENERIC": uint(16),
 			
 			// Mechanisms
 			"CKM_RSA_PKCS":     uint(1),
@@ -66,6 +67,20 @@ func (mi *ModuleInstance) Exports() modules.Exports {
 			"CKM_ECDSA":        uint(4161),
 			"CKM_AES_CBC":      uint(4226),
 			"CKM_AES_GCM":      uint(4229),
+			
+			// Digest mechanisms
+			"CKM_SHA_1":   uint(544),
+			"CKM_SHA256":  uint(592),
+			"CKM_SHA384":  uint(608),
+			"CKM_SHA512":  uint(624),
+			"CKM_MD5":     uint(528),
+			
+			// HMAC mechanisms
+			"CKM_SHA_1_HMAC":   uint(545),
+			"CKM_SHA256_HMAC":  uint(593),
+			"CKM_SHA384_HMAC":  uint(609),
+			"CKM_SHA512_HMAC":  uint(625),
+			"CKM_MD5_HMAC":     uint(529),
 		},
 	}
 }

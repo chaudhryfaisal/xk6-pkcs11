@@ -64,6 +64,34 @@ type PKCS11Metrics struct {
 	DecryptDuration *metrics.Metric
 	DecryptDataSize *metrics.Metric
 	
+	// Message Digest (Hashing) operation metrics
+	DigestInitCount    *metrics.Metric
+	DigestInitDuration *metrics.Metric
+	
+	DigestUpdateCount    *metrics.Metric
+	DigestUpdateDuration *metrics.Metric
+	
+	DigestFinalCount    *metrics.Metric
+	DigestFinalDuration *metrics.Metric
+	
+	DigestCount    *metrics.Metric
+	DigestDuration *metrics.Metric
+	DigestDataSize *metrics.Metric
+	
+	// HMAC operation metrics
+	HMACInitCount    *metrics.Metric
+	HMACInitDuration *metrics.Metric
+	
+	HMACUpdateCount    *metrics.Metric
+	HMACUpdateDuration *metrics.Metric
+	
+	HMACFinalCount    *metrics.Metric
+	HMACFinalDuration *metrics.Metric
+	
+	HMACCount    *metrics.Metric
+	HMACDuration *metrics.Metric
+	HMACDataSize *metrics.Metric
+	
 	// Data flow metrics - track total data processed
 	DataInTotal     *metrics.Metric  // Total bytes of input data processed
 	DataOutTotal    *metrics.Metric  // Total bytes of output data produced
@@ -82,6 +110,14 @@ type PKCS11Metrics struct {
 	
 	DecryptDataIn   *metrics.Metric  // Input ciphertext size for decrypt operations
 	DecryptDataOut  *metrics.Metric  // Output plaintext size for decrypt operations
+	
+	// Digest operation input/output data metrics
+	DigestDataIn    *metrics.Metric  // Input data size for digest operations
+	DigestDataOut   *metrics.Metric  // Output hash size for digest operations
+	
+	// HMAC operation input/output data metrics
+	HMACDataIn      *metrics.Metric  // Input data size for HMAC operations
+	HMACDataOut     *metrics.Metric  // Output HMAC size for HMAC operations
 	
 	// Session management metrics
 	CloseSessionCount    *metrics.Metric
@@ -145,6 +181,34 @@ func NewPKCS11Metrics(registry *metrics.Registry) *PKCS11Metrics {
 		DecryptDuration: registry.MustNewMetric("pkcs11_decrypt_duration", metrics.Trend, metrics.Time),
 		DecryptDataSize: registry.MustNewMetric("pkcs11_decrypt_data_size", metrics.Trend, metrics.Data),
 		
+		// Message Digest (Hashing) operation metrics
+		DigestInitCount:    registry.MustNewMetric("pkcs11_digest_init_count", metrics.Counter),
+		DigestInitDuration: registry.MustNewMetric("pkcs11_digest_init_duration", metrics.Trend, metrics.Time),
+		
+		DigestUpdateCount:    registry.MustNewMetric("pkcs11_digest_update_count", metrics.Counter),
+		DigestUpdateDuration: registry.MustNewMetric("pkcs11_digest_update_duration", metrics.Trend, metrics.Time),
+		
+		DigestFinalCount:    registry.MustNewMetric("pkcs11_digest_final_count", metrics.Counter),
+		DigestFinalDuration: registry.MustNewMetric("pkcs11_digest_final_duration", metrics.Trend, metrics.Time),
+		
+		DigestCount:    registry.MustNewMetric("pkcs11_digest_count", metrics.Counter),
+		DigestDuration: registry.MustNewMetric("pkcs11_digest_duration", metrics.Trend, metrics.Time),
+		DigestDataSize: registry.MustNewMetric("pkcs11_digest_data_size", metrics.Trend, metrics.Data),
+		
+		// HMAC operation metrics
+		HMACInitCount:    registry.MustNewMetric("pkcs11_hmac_init_count", metrics.Counter),
+		HMACInitDuration: registry.MustNewMetric("pkcs11_hmac_init_duration", metrics.Trend, metrics.Time),
+		
+		HMACUpdateCount:    registry.MustNewMetric("pkcs11_hmac_update_count", metrics.Counter),
+		HMACUpdateDuration: registry.MustNewMetric("pkcs11_hmac_update_duration", metrics.Trend, metrics.Time),
+		
+		HMACFinalCount:    registry.MustNewMetric("pkcs11_hmac_final_count", metrics.Counter),
+		HMACFinalDuration: registry.MustNewMetric("pkcs11_hmac_final_duration", metrics.Trend, metrics.Time),
+		
+		HMACCount:    registry.MustNewMetric("pkcs11_hmac_count", metrics.Counter),
+		HMACDuration: registry.MustNewMetric("pkcs11_hmac_duration", metrics.Trend, metrics.Time),
+		HMACDataSize: registry.MustNewMetric("pkcs11_hmac_data_size", metrics.Trend, metrics.Data),
+		
 		// Data flow metrics - track total data processed
 		DataInTotal:     registry.MustNewMetric("pkcs11_data_in_total", metrics.Counter, metrics.Data),
 		DataOutTotal:    registry.MustNewMetric("pkcs11_data_out_total", metrics.Counter, metrics.Data),
@@ -163,6 +227,14 @@ func NewPKCS11Metrics(registry *metrics.Registry) *PKCS11Metrics {
 		
 		DecryptDataIn:   registry.MustNewMetric("pkcs11_decrypt_data_in", metrics.Trend, metrics.Data),
 		DecryptDataOut:  registry.MustNewMetric("pkcs11_decrypt_data_out", metrics.Trend, metrics.Data),
+		
+		// Digest operation input/output data metrics
+		DigestDataIn:    registry.MustNewMetric("pkcs11_digest_data_in", metrics.Trend, metrics.Data),
+		DigestDataOut:   registry.MustNewMetric("pkcs11_digest_data_out", metrics.Trend, metrics.Data),
+		
+		// HMAC operation input/output data metrics
+		HMACDataIn:      registry.MustNewMetric("pkcs11_hmac_data_in", metrics.Trend, metrics.Data),
+		HMACDataOut:     registry.MustNewMetric("pkcs11_hmac_data_out", metrics.Trend, metrics.Data),
 		
 		// Session management metrics
 		CloseSessionCount:    registry.MustNewMetric("pkcs11_close_session_count", metrics.Counter),
