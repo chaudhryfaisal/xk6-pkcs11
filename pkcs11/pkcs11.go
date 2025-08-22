@@ -8,6 +8,7 @@ import (
 
 	"github.com/miekg/pkcs11"
 	"go.k6.io/k6/js/modules"
+	"go.k6.io/k6/metrics"
 )
 
 // Global state for PKCS#11 library management
@@ -21,10 +22,12 @@ var (
 
 // PKCS11 represents a PKCS#11 context for a VU
 type PKCS11 struct {
-	vu      modules.VU
-	ctx     *pkcs11.Ctx
-	libPath string
-	pin     string
+	vu       modules.VU
+	ctx      *pkcs11.Ctx
+	libPath  string
+	pin      string
+	metrics  *PKCS11Metrics
+	registry *metrics.Registry
 }
 
 // Session represents a PKCS#11 session
@@ -71,11 +74,13 @@ func getOrCreateGlobalCtx(libPath string) *pkcs11.Ctx {
 }
 
 // NewPKCS11 creates a new PKCS#11 instance
-func NewPKCS11(vu modules.VU, libPath, pin string) *PKCS11 {
+func NewPKCS11(vu modules.VU, libPath, pin string, pkcs11Metrics *PKCS11Metrics, registry *metrics.Registry) *PKCS11 {
 	p := &PKCS11{
-		vu:      vu,
-		libPath: libPath,
-		pin:     pin,
+		vu:       vu,
+		libPath:  libPath,
+		pin:      pin,
+		metrics:  pkcs11Metrics,
+		registry: registry,
 	}
 
 	// Get or create global context (thread-safe)
@@ -89,18 +94,61 @@ func NewPKCS11(vu modules.VU, libPath, pin string) *PKCS11 {
 
 // GetSlots returns a list of available slots with tokens (exported for JavaScript)
 func (p *PKCS11) GetSlots() []uint {
-	slots, err := p.ctx.GetSlotList(true) // true = only slots with tokens
-	if err != nil {
-		panic(fmt.Sprintf("Failed to get slot list: %v", err))
+	var slots []uint
+	var err error
+	
+	// Measure the operation with metrics
+	tags := map[string]string{
+		"operation": "get_slot_list",
+		"lib_path":  p.libPath,
+	}
+	
+	measureErr := MeasureDuration(
+		p.vu.Context(),
+		p.vu.State().Samples,
+		p.registry,
+		p.metrics.GetSlotListCount,
+		p.metrics.GetSlotListDuration,
+		tags,
+		func() error {
+			slots, err = p.ctx.GetSlotList(true) // true = only slots with tokens
+			return err
+		},
+	)
+	
+	if measureErr != nil {
+		panic(fmt.Sprintf("Failed to get slot list: %v", measureErr))
 	}
 	return slots
 }
 
 // OpenSession opens a new PKCS#11 session (exported for JavaScript)
 func (p *PKCS11) OpenSession(slotID uint) *Session {
-	sessionHandle, err := p.ctx.OpenSession(slotID, pkcs11.CKF_SERIAL_SESSION|pkcs11.CKF_RW_SESSION)
-	if err != nil {
-		panic(fmt.Sprintf("Failed to open session: %v", err))
+	var sessionHandle pkcs11.SessionHandle
+	var err error
+	
+	// Measure the operation with metrics
+	tags := map[string]string{
+		"operation": "open_session",
+		"lib_path":  p.libPath,
+		"slot_id":   fmt.Sprintf("%d", slotID),
+	}
+	
+	measureErr := MeasureDuration(
+		p.vu.Context(),
+		p.vu.State().Samples,
+		p.registry,
+		p.metrics.OpenSessionCount,
+		p.metrics.OpenSessionDuration,
+		tags,
+		func() error {
+			sessionHandle, err = p.ctx.OpenSession(slotID, pkcs11.CKF_SERIAL_SESSION|pkcs11.CKF_RW_SESSION)
+			return err
+		},
+	)
+	
+	if measureErr != nil {
+		panic(fmt.Sprintf("Failed to open session: %v", measureErr))
 	}
 
 	return &Session{
@@ -121,22 +169,57 @@ func (p *PKCS11) Login(session *Session, userType uint, pin string) {
 
 	// Check if already logged in for this slot
 	if globalLoginMap[p.libPath][session.slotID] {
-		// Already logged in, skip
+		// Already logged in, skip - still count this as a metric
+		tags := map[string]string{
+			"operation":         "login",
+			"lib_path":          p.libPath,
+			"slot_id":           fmt.Sprintf("%d", session.slotID),
+			"user_type":         fmt.Sprintf("%d", userType),
+			"already_logged_in": "true",
+		}
+		
+		// Send metrics for skipped login
+		metricSamples := []MetricSample{
+			{Metric: p.metrics.LoginCount, Value: 1, Tags: tags},
+		}
+		SendMetrics(p.vu.Context(), p.vu.State().Samples, p.registry, metricSamples)
 		return
 	}
 
-	err := p.ctx.Login(session.handle, userType, pin)
-	if err != nil {
-		// If already logged in, that's okay for our use case
-		if err.Error() == "pkcs11: 0x100: CKR_USER_ALREADY_LOGGED_IN" {
-			globalLoginMap[p.libPath][session.slotID] = true
-			return
-		}
-		panic(fmt.Sprintf("Failed to login: %v", err))
+	// Measure the login operation with metrics
+	tags := map[string]string{
+		"operation": "login",
+		"lib_path":  p.libPath,
+		"slot_id":   fmt.Sprintf("%d", session.slotID),
+		"user_type": fmt.Sprintf("%d", userType),
 	}
-
-	// Mark as logged in
-	globalLoginMap[p.libPath][session.slotID] = true
+	
+	measureErr := MeasureDuration(
+		p.vu.Context(),
+		p.vu.State().Samples,
+		p.registry,
+		p.metrics.LoginCount,
+		p.metrics.LoginDuration,
+		tags,
+		func() error {
+			err := p.ctx.Login(session.handle, userType, pin)
+			if err != nil {
+				// If already logged in, that's okay for our use case
+				if err.Error() == "pkcs11: 0x100: CKR_USER_ALREADY_LOGGED_IN" {
+					globalLoginMap[p.libPath][session.slotID] = true
+					return nil
+				}
+				return err
+			}
+			// Mark as logged in
+			globalLoginMap[p.libPath][session.slotID] = true
+			return nil
+		},
+	)
+	
+	if measureErr != nil {
+		panic(fmt.Sprintf("Failed to login: %v", measureErr))
+	}
 }
 
 // FindObject finds a PKCS#11 object by label and type (exported for JavaScript)
@@ -188,15 +271,69 @@ func (p *PKCS11) FindObject(session *Session, label string, objClass uint) *Obje
 // Sign performs a digital signature operation (exported for JavaScript)
 func (p *PKCS11) Sign(session *Session, key *Object, mechanism uint, data string) string {
 	mech := []*pkcs11.Mechanism{pkcs11.NewMechanism(mechanism, nil)}
-
-	err := p.ctx.SignInit(session.handle, mech, key.handle)
-	if err != nil {
-		panic(fmt.Sprintf("Failed to initialize signing: %v", err))
+	dataBytes := []byte(data)
+	dataSize := len(dataBytes)
+	
+	var signature []byte
+	var err error
+	
+	// Common tags for both operations
+	baseTags := map[string]string{
+		"lib_path":   p.libPath,
+		"slot_id":    fmt.Sprintf("%d", session.slotID),
+		"mechanism":  fmt.Sprintf("%d", mechanism),
+		"key_type":   fmt.Sprintf("%d", key.keyType),
+		"key_label":  key.label,
 	}
 
-	signature, err := p.ctx.Sign(session.handle, []byte(data))
-	if err != nil {
-		panic(fmt.Sprintf("Failed to sign data: %v", err))
+	// Measure SignInit operation
+	signInitTags := make(map[string]string)
+	for k, v := range baseTags {
+		signInitTags[k] = v
+	}
+	signInitTags["operation"] = "sign_init"
+	
+	measureErr := MeasureDuration(
+		p.vu.Context(),
+		p.vu.State().Samples,
+		p.registry,
+		p.metrics.SignInitCount,
+		p.metrics.SignInitDuration,
+		signInitTags,
+		func() error {
+			err = p.ctx.SignInit(session.handle, mech, key.handle)
+			return err
+		},
+	)
+	
+	if measureErr != nil {
+		panic(fmt.Sprintf("Failed to initialize signing: %v", measureErr))
+	}
+
+	// Measure Sign operation with data size
+	signTags := make(map[string]string)
+	for k, v := range baseTags {
+		signTags[k] = v
+	}
+	signTags["operation"] = "sign"
+	
+	measureErr = MeasureDurationWithDataSize(
+		p.vu.Context(),
+		p.vu.State().Samples,
+		p.registry,
+		p.metrics.SignCount,
+		p.metrics.SignDuration,
+		p.metrics.SignDataSize,
+		signTags,
+		dataSize,
+		func() error {
+			signature, err = p.ctx.Sign(session.handle, dataBytes)
+			return err
+		},
+	)
+	
+	if measureErr != nil {
+		panic(fmt.Sprintf("Failed to sign data: %v", measureErr))
 	}
 
 	return base64.StdEncoding.EncodeToString(signature)
@@ -205,19 +342,94 @@ func (p *PKCS11) Sign(session *Session, key *Object, mechanism uint, data string
 // Verify performs a signature verification operation (exported for JavaScript)
 func (p *PKCS11) Verify(session *Session, key *Object, mechanism uint, data string, signature string) bool {
 	mech := []*pkcs11.Mechanism{pkcs11.NewMechanism(mechanism, nil)}
-
-	err := p.ctx.VerifyInit(session.handle, mech, key.handle)
-	if err != nil {
-		panic(fmt.Sprintf("Failed to initialize verification: %v", err))
-	}
-
-	sigBytes, err := base64.StdEncoding.DecodeString(signature)
+	dataBytes := []byte(data)
+	dataSize := len(dataBytes)
+	
+	var err error
+	var sigBytes []byte
+	
+	// Decode signature first
+	sigBytes, err = base64.StdEncoding.DecodeString(signature)
 	if err != nil {
 		panic(fmt.Sprintf("Failed to decode signature: %v", err))
 	}
+	
+	// Common tags for both operations
+	baseTags := map[string]string{
+		"lib_path":   p.libPath,
+		"slot_id":    fmt.Sprintf("%d", session.slotID),
+		"mechanism":  fmt.Sprintf("%d", mechanism),
+		"key_type":   fmt.Sprintf("%d", key.keyType),
+		"key_label":  key.label,
+	}
 
-	err = p.ctx.Verify(session.handle, []byte(data), sigBytes)
-	return err == nil
+	// Measure VerifyInit operation
+	verifyInitTags := make(map[string]string)
+	for k, v := range baseTags {
+		verifyInitTags[k] = v
+	}
+	verifyInitTags["operation"] = "verify_init"
+	
+	measureErr := MeasureDuration(
+		p.vu.Context(),
+		p.vu.State().Samples,
+		p.registry,
+		p.metrics.VerifyInitCount,
+		p.metrics.VerifyInitDuration,
+		verifyInitTags,
+		func() error {
+			err = p.ctx.VerifyInit(session.handle, mech, key.handle)
+			return err
+		},
+	)
+	
+	if measureErr != nil {
+		panic(fmt.Sprintf("Failed to initialize verification: %v", measureErr))
+	}
+
+	// Measure Verify operation with data size
+	verifyTags := make(map[string]string)
+	for k, v := range baseTags {
+		verifyTags[k] = v
+	}
+	verifyTags["operation"] = "verify"
+	
+	var verifyResult bool
+	measureErr = MeasureDurationWithDataSize(
+		p.vu.Context(),
+		p.vu.State().Samples,
+		p.registry,
+		p.metrics.VerifyCount,
+		p.metrics.VerifyDuration,
+		p.metrics.VerifyDataSize,
+		verifyTags,
+		dataSize,
+		func() error {
+			err = p.ctx.Verify(session.handle, dataBytes, sigBytes)
+			verifyResult = err == nil
+			// Don't return the error here as verification failure is not an error in our metrics
+			return nil
+		},
+	)
+	
+	if measureErr != nil {
+		panic(fmt.Sprintf("Failed to verify signature: %v", measureErr))
+	}
+
+	// Add verification result to tags for final metric
+	finalTags := make(map[string]string)
+	for k, v := range verifyTags {
+		finalTags[k] = v
+	}
+	finalTags["verification_result"] = fmt.Sprintf("%t", verifyResult)
+	
+	// Send additional metric with verification result
+	metricSamples := []MetricSample{
+		{Metric: p.metrics.VerifyCount, Value: 1, Tags: finalTags},
+	}
+	SendMetrics(p.vu.Context(), p.vu.State().Samples, p.registry, metricSamples)
+
+	return verifyResult
 }
 
 // Encrypt performs an encryption operation (exported for JavaScript)

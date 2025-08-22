@@ -2,6 +2,7 @@ package pkcs11
 
 import (
 	"go.k6.io/k6/js/modules"
+	"go.k6.io/k6/metrics"
 )
 
 func init() {
@@ -15,14 +16,24 @@ type RootModule struct{}
 // NewModuleInstance implements the modules.Module interface to return
 // a new instance for each VU.
 func (*RootModule) NewModuleInstance(vu modules.VU) modules.Instance {
+	// Create a new metrics registry for this module instance
+	registry := metrics.NewRegistry()
+	
+	// Initialize PKCS11 metrics
+	pkcs11Metrics := NewPKCS11Metrics(registry)
+	
 	return &ModuleInstance{
-		vu: vu,
+		vu:            vu,
+		pkcs11Metrics: pkcs11Metrics,
+		registry:      registry,
 	}
 }
 
 // ModuleInstance represents an instance of the PKCS#11 module for each VU.
 type ModuleInstance struct {
-	vu modules.VU
+	vu            modules.VU
+	pkcs11Metrics *PKCS11Metrics
+	registry      *metrics.Registry
 }
 
 // Exports returns the exports of the k6 module.
@@ -55,5 +66,5 @@ func (mi *ModuleInstance) Exports() modules.Exports {
 
 // init initializes a new PKCS#11 context
 func (mi *ModuleInstance) init(libPath, pin string) *PKCS11 {
-	return NewPKCS11(mi.vu, libPath, pin)
+	return NewPKCS11(mi.vu, libPath, pin, mi.pkcs11Metrics, mi.registry)
 }
