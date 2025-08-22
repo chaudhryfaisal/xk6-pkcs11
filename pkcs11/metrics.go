@@ -64,6 +64,25 @@ type PKCS11Metrics struct {
 	DecryptDuration *metrics.Metric
 	DecryptDataSize *metrics.Metric
 	
+	// Data flow metrics - track total data processed
+	DataInTotal     *metrics.Metric  // Total bytes of input data processed
+	DataOutTotal    *metrics.Metric  // Total bytes of output data produced
+	DataInRate      *metrics.Metric  // Rate of input data processing (bytes/sec)
+	DataOutRate     *metrics.Metric  // Rate of output data processing (bytes/sec)
+	
+	// Operation-specific input/output data metrics
+	SignDataIn      *metrics.Metric  // Input data size for sign operations
+	SignDataOut     *metrics.Metric  // Output signature size for sign operations
+	
+	VerifyDataIn    *metrics.Metric  // Input data size for verify operations
+	VerifySignatureSize *metrics.Metric  // Signature size for verify operations
+	
+	EncryptDataIn   *metrics.Metric  // Input plaintext size for encrypt operations
+	EncryptDataOut  *metrics.Metric  // Output ciphertext size for encrypt operations
+	
+	DecryptDataIn   *metrics.Metric  // Input ciphertext size for decrypt operations
+	DecryptDataOut  *metrics.Metric  // Output plaintext size for decrypt operations
+	
 	// Session management metrics
 	CloseSessionCount    *metrics.Metric
 	CloseSessionDuration *metrics.Metric
@@ -125,6 +144,25 @@ func NewPKCS11Metrics(registry *metrics.Registry) *PKCS11Metrics {
 		DecryptCount:    registry.MustNewMetric("pkcs11_decrypt_count", metrics.Counter),
 		DecryptDuration: registry.MustNewMetric("pkcs11_decrypt_duration", metrics.Trend, metrics.Time),
 		DecryptDataSize: registry.MustNewMetric("pkcs11_decrypt_data_size", metrics.Trend, metrics.Data),
+		
+		// Data flow metrics - track total data processed
+		DataInTotal:     registry.MustNewMetric("pkcs11_data_in_total", metrics.Counter, metrics.Data),
+		DataOutTotal:    registry.MustNewMetric("pkcs11_data_out_total", metrics.Counter, metrics.Data),
+		DataInRate:      registry.MustNewMetric("pkcs11_data_in_rate", metrics.Rate, metrics.Data),
+		DataOutRate:     registry.MustNewMetric("pkcs11_data_out_rate", metrics.Rate, metrics.Data),
+		
+		// Operation-specific input/output data metrics
+		SignDataIn:      registry.MustNewMetric("pkcs11_sign_data_in", metrics.Trend, metrics.Data),
+		SignDataOut:     registry.MustNewMetric("pkcs11_sign_data_out", metrics.Trend, metrics.Data),
+		
+		VerifyDataIn:    registry.MustNewMetric("pkcs11_verify_data_in", metrics.Trend, metrics.Data),
+		VerifySignatureSize: registry.MustNewMetric("pkcs11_verify_signature_size", metrics.Trend, metrics.Data),
+		
+		EncryptDataIn:   registry.MustNewMetric("pkcs11_encrypt_data_in", metrics.Trend, metrics.Data),
+		EncryptDataOut:  registry.MustNewMetric("pkcs11_encrypt_data_out", metrics.Trend, metrics.Data),
+		
+		DecryptDataIn:   registry.MustNewMetric("pkcs11_decrypt_data_in", metrics.Trend, metrics.Data),
+		DecryptDataOut:  registry.MustNewMetric("pkcs11_decrypt_data_out", metrics.Trend, metrics.Data),
 		
 		// Session management metrics
 		CloseSessionCount:    registry.MustNewMetric("pkcs11_close_session_count", metrics.Counter),
@@ -193,6 +231,60 @@ func MeasureDuration(ctx context.Context, samples chan<- metrics.SampleContainer
 	
 	SendMetrics(ctx, samples, registry, metricSamples)
 	return err
+}
+
+// MeasureDurationWithDataInOut is a helper function to measure operation duration with separate input/output data sizes
+func MeasureDurationWithDataInOut(ctx context.Context, samples chan<- metrics.SampleContainer, registry *metrics.Registry, countMetric, durationMetric, dataInMetric, dataOutMetric, dataInTotalMetric, dataOutTotalMetric *metrics.Metric, tags map[string]string, dataInSize, dataOutSize int, operation func() error) error {
+	start := time.Now()
+	err := operation()
+	duration := time.Since(start)
+	
+	metricSamples := []MetricSample{
+		{Metric: countMetric, Value: 1, Tags: tags},
+		{Metric: durationMetric, Value: metrics.D(duration), Tags: tags},
+		{Metric: dataInMetric, Value: float64(dataInSize), Tags: tags},
+		{Metric: dataOutMetric, Value: float64(dataOutSize), Tags: tags},
+		{Metric: dataInTotalMetric, Value: float64(dataInSize), Tags: tags},
+		{Metric: dataOutTotalMetric, Value: float64(dataOutSize), Tags: tags},
+	}
+	
+	if err != nil {
+		// Add error tag
+		errorTags := make(map[string]string)
+		for k, v := range tags {
+			errorTags[k] = v
+		}
+		errorTags["error"] = "true"
+		
+		for i := range metricSamples {
+			metricSamples[i].Tags = errorTags
+		}
+	}
+	
+	SendMetrics(ctx, samples, registry, metricSamples)
+	return err
+}
+
+// TrackDataFlow is a helper function to track data in/out flow metrics
+func TrackDataFlow(ctx context.Context, samples chan<- metrics.SampleContainer, registry *metrics.Registry, dataInTotalMetric, dataOutTotalMetric *metrics.Metric, tags map[string]string, dataInSize, dataOutSize int) {
+	metricSamples := []MetricSample{
+		{Metric: dataInTotalMetric, Value: float64(dataInSize), Tags: tags},
+		{Metric: dataOutTotalMetric, Value: float64(dataOutSize), Tags: tags},
+	}
+	
+	SendMetrics(ctx, samples, registry, metricSamples)
+}
+
+// MeasureDataInOut is a helper function to measure data input/output sizes for operations
+func MeasureDataInOut(ctx context.Context, samples chan<- metrics.SampleContainer, registry *metrics.Registry, dataInMetric, dataOutMetric, dataInTotalMetric, dataOutTotalMetric *metrics.Metric, tags map[string]string, dataInSize, dataOutSize int) {
+	metricSamples := []MetricSample{
+		{Metric: dataInMetric, Value: float64(dataInSize), Tags: tags},
+		{Metric: dataOutMetric, Value: float64(dataOutSize), Tags: tags},
+		{Metric: dataInTotalMetric, Value: float64(dataInSize), Tags: tags},
+		{Metric: dataOutTotalMetric, Value: float64(dataOutSize), Tags: tags},
+	}
+	
+	SendMetrics(ctx, samples, registry, metricSamples)
 }
 
 // MeasureDurationWithDataSize is a helper function to measure operation duration and data size

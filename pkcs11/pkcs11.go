@@ -336,6 +336,21 @@ func (p *PKCS11) Sign(session *Session, key *Object, mechanism uint, data string
 		panic(fmt.Sprintf("Failed to sign data: %v", measureErr))
 	}
 
+	// Track data in/out metrics for sign operation
+	signatureSize := len(signature)
+	MeasureDataInOut(
+		p.vu.Context(),
+		p.vu.State().Samples,
+		p.registry,
+		p.metrics.SignDataIn,
+		p.metrics.SignDataOut,
+		p.metrics.DataInTotal,
+		p.metrics.DataOutTotal,
+		signTags,
+		dataSize,
+		signatureSize,
+	)
+
 	return base64.StdEncoding.EncodeToString(signature)
 }
 
@@ -415,6 +430,21 @@ func (p *PKCS11) Verify(session *Session, key *Object, mechanism uint, data stri
 	if measureErr != nil {
 		panic(fmt.Sprintf("Failed to verify signature: %v", measureErr))
 	}
+
+	// Track data in/out metrics for verify operation
+	signatureSize := len(sigBytes)
+	MeasureDataInOut(
+		p.vu.Context(),
+		p.vu.State().Samples,
+		p.registry,
+		p.metrics.VerifyDataIn,
+		p.metrics.VerifySignatureSize,
+		p.metrics.DataInTotal,
+		p.metrics.DataOutTotal,
+		verifyTags,
+		dataSize,
+		signatureSize,
+	)
 
 	// Add verification result to tags for final metric
 	finalTags := make(map[string]string)
@@ -510,6 +540,21 @@ func (p *PKCS11) Encrypt(session *Session, key *Object, mechanism uint, data str
 		panic(fmt.Sprintf("Failed to encrypt data: %v", measureErr))
 	}
 
+	// Track data in/out metrics for encrypt operation
+	ciphertextSize := len(ciphertext)
+	MeasureDataInOut(
+		p.vu.Context(),
+		p.vu.State().Samples,
+		p.registry,
+		p.metrics.EncryptDataIn,
+		p.metrics.EncryptDataOut,
+		p.metrics.DataInTotal,
+		p.metrics.DataOutTotal,
+		encryptTags,
+		dataSize,
+		ciphertextSize,
+	)
+
 	return base64.StdEncoding.EncodeToString(ciphertext)
 }
 
@@ -593,6 +638,21 @@ func (p *PKCS11) Decrypt(session *Session, key *Object, mechanism uint, cipherte
 	if measureErr != nil {
 		panic(fmt.Sprintf("Failed to decrypt data: %v", measureErr))
 	}
+
+	// Track data in/out metrics for decrypt operation
+	plaintextSize := len(plaintext)
+	MeasureDataInOut(
+		p.vu.Context(),
+		p.vu.State().Samples,
+		p.registry,
+		p.metrics.DecryptDataIn,
+		p.metrics.DecryptDataOut,
+		p.metrics.DataInTotal,
+		p.metrics.DataOutTotal,
+		decryptTags,
+		dataSize,
+		plaintextSize,
+	)
 
 	return string(plaintext)
 }

@@ -16,11 +16,17 @@ type RootModule struct{}
 // NewModuleInstance implements the modules.Module interface to return
 // a new instance for each VU.
 func (*RootModule) NewModuleInstance(vu modules.VU) modules.Instance {
-	// Use the VU's InitEnv registry to ensure metrics are properly collected
-	registry := vu.InitEnv().Registry
+	var registry *metrics.Registry
+	var pkcs11Metrics *PKCS11Metrics
 	
-	// Initialize PKCS11 metrics
-	pkcs11Metrics := NewPKCS11Metrics(registry)
+	// Handle nil VU case (for testing)
+	if vu != nil && vu.InitEnv() != nil {
+		// Use the VU's InitEnv registry to ensure metrics are properly collected
+		registry = vu.InitEnv().Registry
+		
+		// Initialize PKCS11 metrics
+		pkcs11Metrics = NewPKCS11Metrics(registry)
+	}
 	
 	return &ModuleInstance{
 		vu:            vu,
@@ -66,5 +72,12 @@ func (mi *ModuleInstance) Exports() modules.Exports {
 
 // init initializes a new PKCS#11 context
 func (mi *ModuleInstance) init(libPath, pin string) *PKCS11 {
+	if mi.vu == nil || mi.pkcs11Metrics == nil || mi.registry == nil {
+		// Return a minimal instance for testing
+		return &PKCS11{
+			libPath: libPath,
+			pin:     pin,
+		}
+	}
 	return NewPKCS11(mi.vu, libPath, pin, mi.pkcs11Metrics, mi.registry)
 }
