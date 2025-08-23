@@ -37,7 +37,7 @@ A comprehensive k6 extension for benchmarking PKCS#11 providers (HSMs, SoftHSM) 
 
 1. **Clone the repository:**
    ```bash
-   git clone https://github.com/grafana/xk6-pkcs11.git
+   git clone https://github.com/chaudhryfaisal/xk6-pkcs11.git
    cd xk6-pkcs11
    ```
 

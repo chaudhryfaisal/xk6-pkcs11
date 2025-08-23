@@ -3,7 +3,7 @@ package tests
 import (
 	"testing"
 
-	"github.com/grafana/xk6-pkcs11/pkcs11"
+	"github.com/chaudhryfaisal/xk6-pkcs11/pkcs11"
 )
 
 func TestModuleRegistration(t *testing.T) {

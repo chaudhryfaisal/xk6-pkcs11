@@ -3,6 +3,7 @@ package pkcs11
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"go.k6.io/k6/metrics"
@@ -255,14 +256,31 @@ func SendMetrics(ctx context.Context, samples chan<- metrics.SampleContainer, re
 		return
 	}
 	
-	sampleSlice := make([]metrics.Sample, len(metricSamples))
-	for i, ms := range metricSamples {
-		tags := registry.RootTagSet()
-		for k, v := range ms.Tags {
-			tags = tags.With(k, v)
+	// Add defensive checks to prevent nil pointer dereference
+	if ctx == nil || samples == nil || registry == nil {
+		return
+	}
+	
+	sampleSlice := make([]metrics.Sample, 0, len(metricSamples))
+	for _, ms := range metricSamples {
+		// Add defensive checks for each metric sample
+		if ms.Metric == nil {
+			continue
 		}
 		
-		sampleSlice[i] = metrics.Sample{
+		tags := registry.RootTagSet()
+		if tags == nil {
+			continue
+		}
+		
+		// Safely add tags
+		for k, v := range ms.Tags {
+			if k != "" && v != "" {
+				tags = tags.With(k, v)
+			}
+		}
+		
+		sample := metrics.Sample{
 			TimeSeries: metrics.TimeSeries{
 				Metric: ms.Metric,
 				Tags:   tags,
@@ -270,7 +288,21 @@ func SendMetrics(ctx context.Context, samples chan<- metrics.SampleContainer, re
 			Value: ms.Value,
 			Time:  time.Now(),
 		}
+		
+		sampleSlice = append(sampleSlice, sample)
 	}
+	
+	if len(sampleSlice) == 0 {
+		return
+	}
+	
+	// Use defer to catch any panic during sample sending
+	defer func() {
+		if r := recover(); r != nil {
+			// Log panic but don't crash the entire process
+			fmt.Printf("PKCS11 metrics error: %v\n", r)
+		}
+	}()
 	
 	select {
 	case samples <- metrics.Samples(sampleSlice):
@@ -280,6 +312,25 @@ func SendMetrics(ctx context.Context, samples chan<- metrics.SampleContainer, re
 
 // MeasureDuration is a helper function to measure operation duration and send metrics
 func MeasureDuration(ctx context.Context, samples chan<- metrics.SampleContainer, registry *metrics.Registry, countMetric, durationMetric *metrics.Metric, tags map[string]string, operation func() error) error {
+	// Add defensive checks
+	if ctx == nil || samples == nil || registry == nil {
+		fmt.Printf("DEBUG: MeasureDuration called with nil parameters: ctx=%v, samples=%v, registry=%v\n",
+			ctx != nil, samples != nil, registry != nil)
+		if operation != nil {
+			return operation()
+		}
+		return nil
+	}
+	
+	if countMetric == nil || durationMetric == nil {
+		fmt.Printf("DEBUG: MeasureDuration called with nil metrics: countMetric=%v, durationMetric=%v\n",
+			countMetric != nil, durationMetric != nil)
+		if operation != nil {
+			return operation()
+		}
+		return nil
+	}
+	
 	start := time.Now()
 	err := operation()
 	duration := time.Since(start)
@@ -307,17 +358,39 @@ func MeasureDuration(ctx context.Context, samples chan<- metrics.SampleContainer
 
 // MeasureDurationWithDataInOut is a helper function to measure operation duration with separate input/output data sizes
 func MeasureDurationWithDataInOut(ctx context.Context, samples chan<- metrics.SampleContainer, registry *metrics.Registry, countMetric, durationMetric, dataInMetric, dataOutMetric, dataInTotalMetric, dataOutTotalMetric *metrics.Metric, tags map[string]string, dataInSize, dataOutSize int, operation func() error) error {
+	// Add defensive checks
+	if ctx == nil || samples == nil || registry == nil {
+		fmt.Printf("DEBUG: MeasureDurationWithDataInOut called with nil parameters\n")
+		if operation != nil {
+			return operation()
+		}
+		return nil
+	}
+	
 	start := time.Now()
 	err := operation()
 	duration := time.Since(start)
 	
-	metricSamples := []MetricSample{
-		{Metric: countMetric, Value: 1, Tags: tags},
-		{Metric: durationMetric, Value: metrics.D(duration), Tags: tags},
-		{Metric: dataInMetric, Value: float64(dataInSize), Tags: tags},
-		{Metric: dataOutMetric, Value: float64(dataOutSize), Tags: tags},
-		{Metric: dataInTotalMetric, Value: float64(dataInSize), Tags: tags},
-		{Metric: dataOutTotalMetric, Value: float64(dataOutSize), Tags: tags},
+	var metricSamples []MetricSample
+	
+	// Only add metrics that are not nil
+	if countMetric != nil {
+		metricSamples = append(metricSamples, MetricSample{Metric: countMetric, Value: 1, Tags: tags})
+	}
+	if durationMetric != nil {
+		metricSamples = append(metricSamples, MetricSample{Metric: durationMetric, Value: metrics.D(duration), Tags: tags})
+	}
+	if dataInMetric != nil {
+		metricSamples = append(metricSamples, MetricSample{Metric: dataInMetric, Value: float64(dataInSize), Tags: tags})
+	}
+	if dataOutMetric != nil {
+		metricSamples = append(metricSamples, MetricSample{Metric: dataOutMetric, Value: float64(dataOutSize), Tags: tags})
+	}
+	if dataInTotalMetric != nil {
+		metricSamples = append(metricSamples, MetricSample{Metric: dataInTotalMetric, Value: float64(dataInSize), Tags: tags})
+	}
+	if dataOutTotalMetric != nil {
+		metricSamples = append(metricSamples, MetricSample{Metric: dataOutTotalMetric, Value: float64(dataOutSize), Tags: tags})
 	}
 	
 	if err != nil {
@@ -349,11 +422,26 @@ func TrackDataFlow(ctx context.Context, samples chan<- metrics.SampleContainer, 
 
 // MeasureDataInOut is a helper function to measure data input/output sizes for operations
 func MeasureDataInOut(ctx context.Context, samples chan<- metrics.SampleContainer, registry *metrics.Registry, dataInMetric, dataOutMetric, dataInTotalMetric, dataOutTotalMetric *metrics.Metric, tags map[string]string, dataInSize, dataOutSize int) {
-	metricSamples := []MetricSample{
-		{Metric: dataInMetric, Value: float64(dataInSize), Tags: tags},
-		{Metric: dataOutMetric, Value: float64(dataOutSize), Tags: tags},
-		{Metric: dataInTotalMetric, Value: float64(dataInSize), Tags: tags},
-		{Metric: dataOutTotalMetric, Value: float64(dataOutSize), Tags: tags},
+	// Add defensive checks
+	if ctx == nil || samples == nil || registry == nil {
+		fmt.Printf("DEBUG: MeasureDataInOut called with nil parameters\n")
+		return
+	}
+	
+	var metricSamples []MetricSample
+	
+	// Only add metrics that are not nil
+	if dataInMetric != nil {
+		metricSamples = append(metricSamples, MetricSample{Metric: dataInMetric, Value: float64(dataInSize), Tags: tags})
+	}
+	if dataOutMetric != nil {
+		metricSamples = append(metricSamples, MetricSample{Metric: dataOutMetric, Value: float64(dataOutSize), Tags: tags})
+	}
+	if dataInTotalMetric != nil {
+		metricSamples = append(metricSamples, MetricSample{Metric: dataInTotalMetric, Value: float64(dataInSize), Tags: tags})
+	}
+	if dataOutTotalMetric != nil {
+		metricSamples = append(metricSamples, MetricSample{Metric: dataOutTotalMetric, Value: float64(dataOutSize), Tags: tags})
 	}
 	
 	SendMetrics(ctx, samples, registry, metricSamples)
@@ -361,14 +449,30 @@ func MeasureDataInOut(ctx context.Context, samples chan<- metrics.SampleContaine
 
 // MeasureDurationWithDataSize is a helper function to measure operation duration and data size
 func MeasureDurationWithDataSize(ctx context.Context, samples chan<- metrics.SampleContainer, registry *metrics.Registry, countMetric, durationMetric, dataSizeMetric *metrics.Metric, tags map[string]string, dataSize int, operation func() error) error {
+	// Add defensive checks
+	if ctx == nil || samples == nil || registry == nil {
+		fmt.Printf("DEBUG: MeasureDurationWithDataSize called with nil parameters\n")
+		if operation != nil {
+			return operation()
+		}
+		return nil
+	}
+	
 	start := time.Now()
 	err := operation()
 	duration := time.Since(start)
 	
-	metricSamples := []MetricSample{
-		{Metric: countMetric, Value: 1, Tags: tags},
-		{Metric: durationMetric, Value: metrics.D(duration), Tags: tags},
-		{Metric: dataSizeMetric, Value: float64(dataSize), Tags: tags},
+	var metricSamples []MetricSample
+	
+	// Only add metrics that are not nil
+	if countMetric != nil {
+		metricSamples = append(metricSamples, MetricSample{Metric: countMetric, Value: 1, Tags: tags})
+	}
+	if durationMetric != nil {
+		metricSamples = append(metricSamples, MetricSample{Metric: durationMetric, Value: metrics.D(duration), Tags: tags})
+	}
+	if dataSizeMetric != nil {
+		metricSamples = append(metricSamples, MetricSample{Metric: dataSizeMetric, Value: float64(dataSize), Tags: tags})
 	}
 	
 	if err != nil {

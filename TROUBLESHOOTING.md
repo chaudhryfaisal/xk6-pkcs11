@@ -656,13 +656,12 @@ When reporting issues, please include:
 ### Community Resources
 
 - [k6 Community Forum](https://community.k6.io/)
-- [GitHub Issues](https://github.com/grafana/xk6-pkcs11/issues)
+- [GitHub Issues](https://github.com/chaudhryfaisal/xk6-pkcs11/issues)
 - [k6 Documentation](https://k6.io/docs/)
 - [PKCS#11 Specification](http://docs.oasis-open.org/pkcs11/pkcs11-base/v2.40/)
 
 ## 📚 Related Documentation
 
 - [Main README](README.md) - Complete project overview
-- [Performance Guide](PERFORMANCE.md) - Benchmarking and optimization
 - [Metrics Guide](METRICS.md) - Comprehensive metrics documentation
 - [Architecture Guide](ARCHITECTURE.md) - System design and implementation

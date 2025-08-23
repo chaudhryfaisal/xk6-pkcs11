@@ -63,7 +63,7 @@ list-objects:
 # Build k6 with xk6-pkcs11 extension
 build:
 	@echo "Building k6 with xk6-pkcs11 extension..."
-	@CGO_ENABLED=1 xk6 build --with github.com/grafana/xk6-pkcs11=. --verbose
+	@CGO_ENABLED=1 xk6 build --with github.com/chaudhryfaisal/xk6-pkcs11=. --verbose
 	@echo "Build complete. Binary: $(K6_BINARY)"
 
 # Run Go tests

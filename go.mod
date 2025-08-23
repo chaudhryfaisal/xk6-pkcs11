@@ -1,4 +1,4 @@
-module github.com/grafana/xk6-pkcs11
+module github.com/chaudhryfaisal/xk6-pkcs11
 
 go 1.24.0
 
