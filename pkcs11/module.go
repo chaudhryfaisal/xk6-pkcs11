@@ -1,6 +1,8 @@
 package pkcs11
 
 import (
+	"fmt"
+	
 	"go.k6.io/k6/js/modules"
 	"go.k6.io/k6/metrics"
 )
@@ -94,5 +96,14 @@ func (mi *ModuleInstance) init(libPath, pin string) *PKCS11 {
 			pin:     pin,
 		}
 	}
-	return NewPKCS11(mi.vu, libPath, pin, mi.pkcs11Metrics, mi.registry)
+	
+	// Handle the new error return from NewPKCS11
+	p11, err := NewPKCS11(mi.vu, libPath, pin, mi.pkcs11Metrics, mi.registry)
+	if err != nil {
+		// In k6 context, we need to panic on initialization errors
+		// as the JavaScript layer expects a valid instance
+		panic(fmt.Sprintf("Failed to initialize PKCS#11: %v", err))
+	}
+	
+	return p11
 }

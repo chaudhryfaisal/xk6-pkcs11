@@ -4,10 +4,51 @@ package pkcs11
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"go.k6.io/k6/metrics"
 )
+
+// Pool for reusing tag maps to reduce allocations
+var tagMapPool = sync.Pool{
+	New: func() interface{} {
+		return make(map[string]string, 8) // Pre-allocate for common case
+	},
+}
+
+// Pool for reusing metric sample slices
+var sampleSlicePool = sync.Pool{
+	New: func() interface{} {
+		return make([]MetricSample, 0, 4) // Pre-allocate for common case
+	},
+}
+
+// getTagMap gets a reusable tag map from the pool
+func getTagMap() map[string]string {
+	return tagMapPool.Get().(map[string]string)
+}
+
+// putTagMap returns a tag map to the pool after clearing it
+func putTagMap(m map[string]string) {
+	// Clear the map but keep the allocated memory
+	for k := range m {
+		delete(m, k)
+	}
+	tagMapPool.Put(m)
+}
+
+// getSampleSlice gets a reusable sample slice from the pool
+func getSampleSlice() []MetricSample {
+	return sampleSlicePool.Get().([]MetricSample)
+}
+
+// putSampleSlice returns a sample slice to the pool after resetting it
+func putSampleSlice(s []MetricSample) {
+	// Reset slice but keep the allocated memory
+	s = s[:0]
+	sampleSlicePool.Put(s)
+}
 
 // PKCS11Metrics holds all the custom metrics for PKCS11 operations
 type PKCS11Metrics struct {
@@ -250,7 +291,7 @@ type MetricSample struct {
 	Tags   map[string]string
 }
 
-// SendMetrics sends metrics samples to k6
+// SendMetrics sends metrics samples to k6 with optimized memory usage
 func SendMetrics(ctx context.Context, samples chan<- metrics.SampleContainer, registry *metrics.Registry, metricSamples []MetricSample) {
 	if len(metricSamples) == 0 {
 		return
@@ -261,7 +302,10 @@ func SendMetrics(ctx context.Context, samples chan<- metrics.SampleContainer, re
 		return
 	}
 	
+	// Pre-allocate slice with exact capacity to avoid reallocations
 	sampleSlice := make([]metrics.Sample, 0, len(metricSamples))
+	now := time.Now() // Cache time to avoid multiple syscalls
+	
 	for _, ms := range metricSamples {
 		// Add defensive checks for each metric sample
 		if ms.Metric == nil {
@@ -273,7 +317,7 @@ func SendMetrics(ctx context.Context, samples chan<- metrics.SampleContainer, re
 			continue
 		}
 		
-		// Safely add tags
+		// Safely add tags - optimized loop
 		for k, v := range ms.Tags {
 			if k != "" && v != "" {
 				tags = tags.With(k, v)
@@ -286,7 +330,7 @@ func SendMetrics(ctx context.Context, samples chan<- metrics.SampleContainer, re
 				Tags:   tags,
 			},
 			Value: ms.Value,
-			Time:  time.Now(),
+			Time:  now, // Use cached time
 		}
 		
 		sampleSlice = append(sampleSlice, sample)
@@ -314,8 +358,6 @@ func SendMetrics(ctx context.Context, samples chan<- metrics.SampleContainer, re
 func MeasureDuration(ctx context.Context, samples chan<- metrics.SampleContainer, registry *metrics.Registry, countMetric, durationMetric *metrics.Metric, tags map[string]string, operation func() error) error {
 	// Add defensive checks
 	if ctx == nil || samples == nil || registry == nil {
-		fmt.Printf("DEBUG: MeasureDuration called with nil parameters: ctx=%v, samples=%v, registry=%v\n",
-			ctx != nil, samples != nil, registry != nil)
 		if operation != nil {
 			return operation()
 		}
@@ -323,8 +365,6 @@ func MeasureDuration(ctx context.Context, samples chan<- metrics.SampleContainer
 	}
 	
 	if countMetric == nil || durationMetric == nil {
-		fmt.Printf("DEBUG: MeasureDuration called with nil metrics: countMetric=%v, durationMetric=%v\n",
-			countMetric != nil, durationMetric != nil)
 		if operation != nil {
 			return operation()
 		}
@@ -335,21 +375,30 @@ func MeasureDuration(ctx context.Context, samples chan<- metrics.SampleContainer
 	err := operation()
 	duration := time.Since(start)
 	
-	metricSamples := []MetricSample{
-		{Metric: countMetric, Value: 1, Tags: tags},
-		{Metric: durationMetric, Value: metrics.D(duration), Tags: tags},
-	}
+	// Use object pool for metric samples
+	metricSamples := getSampleSlice()
+	defer putSampleSlice(metricSamples)
 	
 	if err != nil {
-		// Add error tag
-		errorTags := make(map[string]string)
+		// Use object pool for error tags
+		errorTags := getTagMap()
+		defer putTagMap(errorTags)
+		
+		// Copy tags efficiently
 		for k, v := range tags {
 			errorTags[k] = v
 		}
 		errorTags["error"] = "true"
 		
-		metricSamples[0].Tags = errorTags
-		metricSamples[1].Tags = errorTags
+		metricSamples = append(metricSamples,
+			MetricSample{Metric: countMetric, Value: 1, Tags: errorTags},
+			MetricSample{Metric: durationMetric, Value: metrics.D(duration), Tags: errorTags},
+		)
+	} else {
+		metricSamples = append(metricSamples,
+			MetricSample{Metric: countMetric, Value: 1, Tags: tags},
+			MetricSample{Metric: durationMetric, Value: metrics.D(duration), Tags: tags},
+		)
 	}
 	
 	SendMetrics(ctx, samples, registry, metricSamples)
@@ -360,7 +409,6 @@ func MeasureDuration(ctx context.Context, samples chan<- metrics.SampleContainer
 func MeasureDurationWithDataInOut(ctx context.Context, samples chan<- metrics.SampleContainer, registry *metrics.Registry, countMetric, durationMetric, dataInMetric, dataOutMetric, dataInTotalMetric, dataOutTotalMetric *metrics.Metric, tags map[string]string, dataInSize, dataOutSize int, operation func() error) error {
 	// Add defensive checks
 	if ctx == nil || samples == nil || registry == nil {
-		fmt.Printf("DEBUG: MeasureDurationWithDataInOut called with nil parameters\n")
 		if operation != nil {
 			return operation()
 		}
@@ -371,39 +419,44 @@ func MeasureDurationWithDataInOut(ctx context.Context, samples chan<- metrics.Sa
 	err := operation()
 	duration := time.Since(start)
 	
-	var metricSamples []MetricSample
+	// Use object pool for metric samples
+	metricSamples := getSampleSlice()
+	defer putSampleSlice(metricSamples)
 	
-	// Only add metrics that are not nil
-	if countMetric != nil {
-		metricSamples = append(metricSamples, MetricSample{Metric: countMetric, Value: 1, Tags: tags})
-	}
-	if durationMetric != nil {
-		metricSamples = append(metricSamples, MetricSample{Metric: durationMetric, Value: metrics.D(duration), Tags: tags})
-	}
-	if dataInMetric != nil {
-		metricSamples = append(metricSamples, MetricSample{Metric: dataInMetric, Value: float64(dataInSize), Tags: tags})
-	}
-	if dataOutMetric != nil {
-		metricSamples = append(metricSamples, MetricSample{Metric: dataOutMetric, Value: float64(dataOutSize), Tags: tags})
-	}
-	if dataInTotalMetric != nil {
-		metricSamples = append(metricSamples, MetricSample{Metric: dataInTotalMetric, Value: float64(dataInSize), Tags: tags})
-	}
-	if dataOutTotalMetric != nil {
-		metricSamples = append(metricSamples, MetricSample{Metric: dataOutTotalMetric, Value: float64(dataOutSize), Tags: tags})
-	}
+	var finalTags map[string]string = tags
+	var errorTags map[string]string
 	
 	if err != nil {
-		// Add error tag
-		errorTags := make(map[string]string)
+		// Use object pool for error tags
+		errorTags = getTagMap()
+		defer putTagMap(errorTags)
+		
+		// Copy tags efficiently
 		for k, v := range tags {
 			errorTags[k] = v
 		}
 		errorTags["error"] = "true"
-		
-		for i := range metricSamples {
-			metricSamples[i].Tags = errorTags
-		}
+		finalTags = errorTags
+	}
+	
+	// Only add metrics that are not nil
+	if countMetric != nil {
+		metricSamples = append(metricSamples, MetricSample{Metric: countMetric, Value: 1, Tags: finalTags})
+	}
+	if durationMetric != nil {
+		metricSamples = append(metricSamples, MetricSample{Metric: durationMetric, Value: metrics.D(duration), Tags: finalTags})
+	}
+	if dataInMetric != nil {
+		metricSamples = append(metricSamples, MetricSample{Metric: dataInMetric, Value: float64(dataInSize), Tags: finalTags})
+	}
+	if dataOutMetric != nil {
+		metricSamples = append(metricSamples, MetricSample{Metric: dataOutMetric, Value: float64(dataOutSize), Tags: finalTags})
+	}
+	if dataInTotalMetric != nil {
+		metricSamples = append(metricSamples, MetricSample{Metric: dataInTotalMetric, Value: float64(dataInSize), Tags: finalTags})
+	}
+	if dataOutTotalMetric != nil {
+		metricSamples = append(metricSamples, MetricSample{Metric: dataOutTotalMetric, Value: float64(dataOutSize), Tags: finalTags})
 	}
 	
 	SendMetrics(ctx, samples, registry, metricSamples)
@@ -412,9 +465,15 @@ func MeasureDurationWithDataInOut(ctx context.Context, samples chan<- metrics.Sa
 
 // TrackDataFlow is a helper function to track data in/out flow metrics
 func TrackDataFlow(ctx context.Context, samples chan<- metrics.SampleContainer, registry *metrics.Registry, dataInTotalMetric, dataOutTotalMetric *metrics.Metric, tags map[string]string, dataInSize, dataOutSize int) {
-	metricSamples := []MetricSample{
-		{Metric: dataInTotalMetric, Value: float64(dataInSize), Tags: tags},
-		{Metric: dataOutTotalMetric, Value: float64(dataOutSize), Tags: tags},
+	// Use object pool for metric samples
+	metricSamples := getSampleSlice()
+	defer putSampleSlice(metricSamples)
+	
+	if dataInTotalMetric != nil {
+		metricSamples = append(metricSamples, MetricSample{Metric: dataInTotalMetric, Value: float64(dataInSize), Tags: tags})
+	}
+	if dataOutTotalMetric != nil {
+		metricSamples = append(metricSamples, MetricSample{Metric: dataOutTotalMetric, Value: float64(dataOutSize), Tags: tags})
 	}
 	
 	SendMetrics(ctx, samples, registry, metricSamples)
@@ -424,11 +483,12 @@ func TrackDataFlow(ctx context.Context, samples chan<- metrics.SampleContainer, 
 func MeasureDataInOut(ctx context.Context, samples chan<- metrics.SampleContainer, registry *metrics.Registry, dataInMetric, dataOutMetric, dataInTotalMetric, dataOutTotalMetric *metrics.Metric, tags map[string]string, dataInSize, dataOutSize int) {
 	// Add defensive checks
 	if ctx == nil || samples == nil || registry == nil {
-		fmt.Printf("DEBUG: MeasureDataInOut called with nil parameters\n")
 		return
 	}
 	
-	var metricSamples []MetricSample
+	// Use object pool for metric samples
+	metricSamples := getSampleSlice()
+	defer putSampleSlice(metricSamples)
 	
 	// Only add metrics that are not nil
 	if dataInMetric != nil {
@@ -451,7 +511,6 @@ func MeasureDataInOut(ctx context.Context, samples chan<- metrics.SampleContaine
 func MeasureDurationWithDataSize(ctx context.Context, samples chan<- metrics.SampleContainer, registry *metrics.Registry, countMetric, durationMetric, dataSizeMetric *metrics.Metric, tags map[string]string, dataSize int, operation func() error) error {
 	// Add defensive checks
 	if ctx == nil || samples == nil || registry == nil {
-		fmt.Printf("DEBUG: MeasureDurationWithDataSize called with nil parameters\n")
 		if operation != nil {
 			return operation()
 		}
@@ -462,30 +521,35 @@ func MeasureDurationWithDataSize(ctx context.Context, samples chan<- metrics.Sam
 	err := operation()
 	duration := time.Since(start)
 	
-	var metricSamples []MetricSample
+	// Use object pool for metric samples
+	metricSamples := getSampleSlice()
+	defer putSampleSlice(metricSamples)
 	
-	// Only add metrics that are not nil
-	if countMetric != nil {
-		metricSamples = append(metricSamples, MetricSample{Metric: countMetric, Value: 1, Tags: tags})
-	}
-	if durationMetric != nil {
-		metricSamples = append(metricSamples, MetricSample{Metric: durationMetric, Value: metrics.D(duration), Tags: tags})
-	}
-	if dataSizeMetric != nil {
-		metricSamples = append(metricSamples, MetricSample{Metric: dataSizeMetric, Value: float64(dataSize), Tags: tags})
-	}
+	var finalTags map[string]string = tags
+	var errorTags map[string]string
 	
 	if err != nil {
-		// Add error tag
-		errorTags := make(map[string]string)
+		// Use object pool for error tags
+		errorTags = getTagMap()
+		defer putTagMap(errorTags)
+		
+		// Copy tags efficiently
 		for k, v := range tags {
 			errorTags[k] = v
 		}
 		errorTags["error"] = "true"
-		
-		for i := range metricSamples {
-			metricSamples[i].Tags = errorTags
-		}
+		finalTags = errorTags
+	}
+	
+	// Only add metrics that are not nil
+	if countMetric != nil {
+		metricSamples = append(metricSamples, MetricSample{Metric: countMetric, Value: 1, Tags: finalTags})
+	}
+	if durationMetric != nil {
+		metricSamples = append(metricSamples, MetricSample{Metric: durationMetric, Value: metrics.D(duration), Tags: finalTags})
+	}
+	if dataSizeMetric != nil {
+		metricSamples = append(metricSamples, MetricSample{Metric: dataSizeMetric, Value: float64(dataSize), Tags: finalTags})
 	}
 	
 	SendMetrics(ctx, samples, registry, metricSamples)

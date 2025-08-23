@@ -2,23 +2,81 @@ package pkcs11
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"log"
 	"runtime"
+	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/miekg/pkcs11"
 	"go.k6.io/k6/js/modules"
 	"go.k6.io/k6/metrics"
 )
 
-// Global state for PKCS#11 library management
+// Error definitions for better error handling
+var (
+	ErrInvalidLibraryPath = errors.New("invalid PKCS#11 library path")
+	ErrLibraryNotFound    = errors.New("PKCS#11 library not found")
+	ErrInitializationFailed = errors.New("PKCS#11 initialization failed")
+	ErrNoSlotsFound       = errors.New("no slots with tokens found")
+	ErrSessionCreationFailed = errors.New("session creation failed")
+	ErrLoginFailed        = errors.New("login failed")
+	ErrObjectNotFound     = errors.New("object not found")
+	ErrInvalidInput       = errors.New("invalid input parameter")
+	ErrOperationFailed    = errors.New("cryptographic operation failed")
+)
+
+// Configuration constants
+const (
+	DefaultSessionFlags = pkcs11.CKF_SERIAL_SESSION | pkcs11.CKF_RW_SESSION
+	MaxRetryAttempts    = 3
+	RetryDelay          = 100 * time.Millisecond
+)
+
+// Global state for PKCS#11 library management with improved concurrency
 var (
 	globalCtxMutex   sync.RWMutex
 	globalCtxMap     = make(map[string]*pkcs11.Ctx)
 	globalInitMap    = make(map[string]bool)
-	globalLoginMutex sync.Mutex
+	globalLoginMutex sync.RWMutex // Changed to RWMutex for better read performance
 	globalLoginMap   = make(map[string]map[uint]bool) // libPath -> slotID -> logged in
+	globalRefCount   = make(map[string]*int64)        // Reference counting for contexts
+	globalShutdown   int64                            // Atomic flag for shutdown state
 )
+
+// Pool for base64 encoding/decoding to reduce allocations
+var base64Pool = sync.Pool{
+	New: func() interface{} {
+		// Pre-allocate buffer for typical signature sizes (256 bytes)
+		return make([]byte, 0, 512)
+	},
+}
+
+// getBase64Buffer gets a reusable buffer from the pool
+func getBase64Buffer() []byte {
+	return base64Pool.Get().([]byte)
+}
+
+// putBase64Buffer returns a buffer to the pool after resetting it
+func putBase64Buffer(buf []byte) {
+	if cap(buf) <= 1024 { // Only return reasonably sized buffers
+		buf = buf[:0]
+		base64Pool.Put(buf)
+	}
+}
+
+// isShuttingDown checks if the system is shutting down
+func isShuttingDown() bool {
+	return atomic.LoadInt64(&globalShutdown) != 0
+}
+
+// setShutdown marks the system as shutting down
+func setShutdown() {
+	atomic.StoreInt64(&globalShutdown, 1)
+}
 
 // PKCS11 represents a PKCS#11 context for a VU
 type PKCS11 struct {
@@ -44,37 +102,135 @@ type Object struct {
 	objClass uint
 }
 
+// validateLibraryPath validates the PKCS#11 library path
+func validateLibraryPath(libPath string) error {
+	if libPath == "" {
+		return ErrInvalidLibraryPath
+	}
+	
+	// Trim whitespace and validate
+	libPath = strings.TrimSpace(libPath)
+	if libPath == "" {
+		return ErrInvalidLibraryPath
+	}
+	
+	// Basic security check - prevent path traversal
+	if strings.Contains(libPath, "..") {
+		return ErrInvalidLibraryPath
+	}
+	
+	return nil
+}
+
 // getOrCreateGlobalCtx gets or creates a global PKCS#11 context for the given library path
-func getOrCreateGlobalCtx(libPath string) *pkcs11.Ctx {
+// with improved error handling and reference counting
+func getOrCreateGlobalCtx(libPath string) (*pkcs11.Ctx, error) {
+	// Validate input
+	if err := validateLibraryPath(libPath); err != nil {
+		return nil, fmt.Errorf("%w: %s", err, libPath)
+	}
+	
+	// Check if shutting down
+	if isShuttingDown() {
+		return nil, errors.New("system is shutting down")
+	}
+
+	// First, try to get existing context with read lock
+	globalCtxMutex.RLock()
+	if ctx, exists := globalCtxMap[libPath]; exists {
+		// Increment reference count
+		if refCount, ok := globalRefCount[libPath]; ok {
+			atomic.AddInt64(refCount, 1)
+		}
+		globalCtxMutex.RUnlock()
+		return ctx, nil
+	}
+	globalCtxMutex.RUnlock()
+
+	// Need to create new context, acquire write lock
 	globalCtxMutex.Lock()
 	defer globalCtxMutex.Unlock()
 
-	// Check if context already exists
+	// Double-check after acquiring write lock
 	if ctx, exists := globalCtxMap[libPath]; exists {
-		return ctx
+		if refCount, ok := globalRefCount[libPath]; ok {
+			atomic.AddInt64(refCount, 1)
+		}
+		return ctx, nil
 	}
 
-	// Create new context
-	ctx := pkcs11.New(libPath)
+	// Create new context with retry logic
+	var ctx *pkcs11.Ctx
+	var err error
+	
+	for attempt := 0; attempt < MaxRetryAttempts; attempt++ {
+		ctx = pkcs11.New(libPath)
+		if ctx != nil {
+			break
+		}
+		
+		if attempt < MaxRetryAttempts-1 {
+			time.Sleep(RetryDelay)
+		}
+	}
+	
 	if ctx == nil {
-		panic(fmt.Sprintf("Failed to load PKCS#11 library: %s", libPath))
+		return nil, fmt.Errorf("%w: %s", ErrLibraryNotFound, libPath)
 	}
 
 	// Initialize only if not already initialized
 	if !globalInitMap[libPath] {
-		err := ctx.Initialize()
+		err = ctx.Initialize()
 		if err != nil {
-			panic(fmt.Sprintf("Failed to initialize PKCS#11: %v", err))
+			ctx.Destroy() // Clean up on failure
+			return nil, fmt.Errorf("%w: %v", ErrInitializationFailed, err)
 		}
 		globalInitMap[libPath] = true
 	}
 
+	// Store context and initialize reference count
 	globalCtxMap[libPath] = ctx
-	return ctx
+	refCount := int64(1)
+	globalRefCount[libPath] = &refCount
+	
+	log.Printf("Created new PKCS#11 context for library: %s", libPath)
+	return ctx, nil
 }
 
-// NewPKCS11 creates a new PKCS#11 instance
-func NewPKCS11(vu modules.VU, libPath, pin string, pkcs11Metrics *PKCS11Metrics, registry *metrics.Registry) *PKCS11 {
+// releaseGlobalCtx decrements the reference count for a context
+func releaseGlobalCtx(libPath string) {
+	globalCtxMutex.Lock()
+	defer globalCtxMutex.Unlock()
+	
+	if refCount, ok := globalRefCount[libPath]; ok {
+		newCount := atomic.AddInt64(refCount, -1)
+		if newCount <= 0 {
+			// Clean up context when no more references
+			if ctx, exists := globalCtxMap[libPath]; exists {
+				ctx.Finalize()
+				ctx.Destroy()
+				delete(globalCtxMap, libPath)
+				delete(globalInitMap, libPath)
+				delete(globalRefCount, libPath)
+				log.Printf("Cleaned up PKCS#11 context for library: %s", libPath)
+			}
+		}
+	}
+}
+
+// NewPKCS11 creates a new PKCS#11 instance with enhanced error handling
+func NewPKCS11(vu modules.VU, libPath, pin string, pkcs11Metrics *PKCS11Metrics, registry *metrics.Registry) (*PKCS11, error) {
+	// Validate inputs
+	if libPath == "" {
+		return nil, ErrInvalidLibraryPath
+	}
+	if pin == "" {
+		return nil, fmt.Errorf("%w: PIN cannot be empty", ErrInvalidInput)
+	}
+	if pkcs11Metrics == nil || registry == nil {
+		return nil, fmt.Errorf("%w: metrics or registry cannot be nil", ErrInvalidInput)
+	}
+
 	p := &PKCS11{
 		vu:       vu,
 		libPath:  libPath,
@@ -84,24 +240,37 @@ func NewPKCS11(vu modules.VU, libPath, pin string, pkcs11Metrics *PKCS11Metrics,
 	}
 
 	// Get or create global context (thread-safe)
-	p.ctx = getOrCreateGlobalCtx(libPath)
+	ctx, err := getOrCreateGlobalCtx(libPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to initialize PKCS#11 context: %w", err)
+	}
+	p.ctx = ctx
 
 	// Set finalizer to ensure cleanup
 	runtime.SetFinalizer(p, (*PKCS11).finalize)
 
-	return p
+	return p, nil
 }
 
 // GetSlots returns a list of available slots with tokens (exported for JavaScript)
 func (p *PKCS11) GetSlots() []uint {
+	if p.ctx == nil {
+		panic("PKCS#11 context not initialized")
+	}
+	
+	if isShuttingDown() {
+		panic("system is shutting down")
+	}
+	
 	var slots []uint
 	var err error
 	
-	// Measure the operation with metrics
-	tags := map[string]string{
-		"operation": "get_slot_list",
-		"lib_path":  p.libPath,
-	}
+	// Use object pool for tags
+	tags := getTagMap()
+	defer putTagMap(tags)
+	
+	tags["operation"] = "get_slot_list"
+	tags["lib_path"] = p.libPath
 	
 	measureErr := MeasureDuration(
 		p.vu.Context(),
@@ -119,20 +288,34 @@ func (p *PKCS11) GetSlots() []uint {
 	if measureErr != nil {
 		panic(fmt.Sprintf("Failed to get slot list: %v", measureErr))
 	}
+	
+	if len(slots) == 0 {
+		panic(ErrNoSlotsFound.Error())
+	}
+	
 	return slots
 }
 
 // OpenSession opens a new PKCS#11 session (exported for JavaScript)
 func (p *PKCS11) OpenSession(slotID uint) *Session {
+	if p.ctx == nil {
+		panic("PKCS#11 context not initialized")
+	}
+	
+	if isShuttingDown() {
+		panic("system is shutting down")
+	}
+	
 	var sessionHandle pkcs11.SessionHandle
 	var err error
 	
-	// Measure the operation with metrics
-	tags := map[string]string{
-		"operation": "open_session",
-		"lib_path":  p.libPath,
-		"slot_id":   fmt.Sprintf("%d", slotID),
-	}
+	// Use object pool for tags
+	tags := getTagMap()
+	defer putTagMap(tags)
+	
+	tags["operation"] = "open_session"
+	tags["lib_path"] = p.libPath
+	tags["slot_id"] = fmt.Sprintf("%d", slotID)
 	
 	measureErr := MeasureDuration(
 		p.vu.Context(),
@@ -142,13 +325,13 @@ func (p *PKCS11) OpenSession(slotID uint) *Session {
 		p.metrics.OpenSessionDuration,
 		tags,
 		func() error {
-			sessionHandle, err = p.ctx.OpenSession(slotID, pkcs11.CKF_SERIAL_SESSION|pkcs11.CKF_RW_SESSION)
+			sessionHandle, err = p.ctx.OpenSession(slotID, DefaultSessionFlags)
 			return err
 		},
 	)
 	
 	if measureErr != nil {
-		panic(fmt.Sprintf("Failed to open session: %v", measureErr))
+		panic(fmt.Sprintf("%v: %v", ErrSessionCreationFailed, measureErr))
 	}
 
 	return &Session{
@@ -159,40 +342,69 @@ func (p *PKCS11) OpenSession(slotID uint) *Session {
 
 // Login performs user login to the token (exported for JavaScript)
 func (p *PKCS11) Login(session *Session, userType uint, pin string) {
+	if p.ctx == nil {
+		panic("PKCS#11 context not initialized")
+	}
+	
+	if session == nil {
+		panic("session cannot be nil")
+	}
+	
+	if pin == "" {
+		panic("PIN cannot be empty")
+	}
+	
+	if isShuttingDown() {
+		panic("system is shutting down")
+	}
+
+	// Check if already logged in (read lock first for performance)
+	globalLoginMutex.RLock()
+	if globalLoginMap[p.libPath] != nil && globalLoginMap[p.libPath][session.slotID] {
+		globalLoginMutex.RUnlock()
+		
+		// Already logged in, skip - still count this as a metric
+		tags := getTagMap()
+		defer putTagMap(tags)
+		
+		tags["operation"] = "login"
+		tags["lib_path"] = p.libPath
+		tags["slot_id"] = fmt.Sprintf("%d", session.slotID)
+		tags["user_type"] = fmt.Sprintf("%d", userType)
+		tags["already_logged_in"] = "true"
+		
+		// Send metrics for skipped login
+		metricSamples := getSampleSlice()
+		defer putSampleSlice(metricSamples)
+		
+		metricSamples = append(metricSamples, MetricSample{Metric: p.metrics.LoginCount, Value: 1, Tags: tags})
+		SendMetrics(p.vu.Context(), p.vu.State().Samples, p.registry, metricSamples)
+		return
+	}
+	globalLoginMutex.RUnlock()
+
+	// Need to login, acquire write lock
 	globalLoginMutex.Lock()
 	defer globalLoginMutex.Unlock()
+
+	// Double-check after acquiring write lock
+	if globalLoginMap[p.libPath] != nil && globalLoginMap[p.libPath][session.slotID] {
+		return
+	}
 
 	// Initialize slot map if it doesn't exist
 	if globalLoginMap[p.libPath] == nil {
 		globalLoginMap[p.libPath] = make(map[uint]bool)
 	}
 
-	// Check if already logged in for this slot
-	if globalLoginMap[p.libPath][session.slotID] {
-		// Already logged in, skip - still count this as a metric
-		tags := map[string]string{
-			"operation":         "login",
-			"lib_path":          p.libPath,
-			"slot_id":           fmt.Sprintf("%d", session.slotID),
-			"user_type":         fmt.Sprintf("%d", userType),
-			"already_logged_in": "true",
-		}
-		
-		// Send metrics for skipped login
-		metricSamples := []MetricSample{
-			{Metric: p.metrics.LoginCount, Value: 1, Tags: tags},
-		}
-		SendMetrics(p.vu.Context(), p.vu.State().Samples, p.registry, metricSamples)
-		return
-	}
-
-	// Measure the login operation with metrics
-	tags := map[string]string{
-		"operation": "login",
-		"lib_path":  p.libPath,
-		"slot_id":   fmt.Sprintf("%d", session.slotID),
-		"user_type": fmt.Sprintf("%d", userType),
-	}
+	// Use object pool for tags
+	tags := getTagMap()
+	defer putTagMap(tags)
+	
+	tags["operation"] = "login"
+	tags["lib_path"] = p.libPath
+	tags["slot_id"] = fmt.Sprintf("%d", session.slotID)
+	tags["user_type"] = fmt.Sprintf("%d", userType)
 	
 	measureErr := MeasureDuration(
 		p.vu.Context(),
@@ -205,11 +417,11 @@ func (p *PKCS11) Login(session *Session, userType uint, pin string) {
 			err := p.ctx.Login(session.handle, userType, pin)
 			if err != nil {
 				// If already logged in, that's okay for our use case
-				if err.Error() == "pkcs11: 0x100: CKR_USER_ALREADY_LOGGED_IN" {
+				if strings.Contains(err.Error(), "CKR_USER_ALREADY_LOGGED_IN") {
 					globalLoginMap[p.libPath][session.slotID] = true
 					return nil
 				}
-				return err
+				return fmt.Errorf("%w: %v", ErrLoginFailed, err)
 			}
 			// Mark as logged in
 			globalLoginMap[p.libPath][session.slotID] = true
@@ -270,6 +482,23 @@ func (p *PKCS11) FindObject(session *Session, label string, objClass uint) *Obje
 
 // Sign performs a digital signature operation (exported for JavaScript)
 func (p *PKCS11) Sign(session *Session, key *Object, mechanism uint, data string) string {
+	// Input validation
+	if p.ctx == nil {
+		panic("PKCS#11 context not initialized")
+	}
+	if session == nil {
+		panic("session cannot be nil")
+	}
+	if key == nil {
+		panic("key cannot be nil")
+	}
+	if data == "" {
+		panic("data cannot be empty")
+	}
+	if isShuttingDown() {
+		panic("system is shutting down")
+	}
+
 	mech := []*pkcs11.Mechanism{pkcs11.NewMechanism(mechanism, nil)}
 	dataBytes := []byte(data)
 	dataSize := len(dataBytes)
@@ -277,17 +506,21 @@ func (p *PKCS11) Sign(session *Session, key *Object, mechanism uint, data string
 	var signature []byte
 	var err error
 	
-	// Common tags for both operations
-	baseTags := map[string]string{
-		"lib_path":   p.libPath,
-		"slot_id":    fmt.Sprintf("%d", session.slotID),
-		"mechanism":  fmt.Sprintf("%d", mechanism),
-		"key_type":   fmt.Sprintf("%d", key.keyType),
-		"key_label":  key.label,
-	}
+	// Use object pool for base tags
+	baseTags := getTagMap()
+	defer putTagMap(baseTags)
+	
+	baseTags["lib_path"] = p.libPath
+	baseTags["slot_id"] = fmt.Sprintf("%d", session.slotID)
+	baseTags["mechanism"] = fmt.Sprintf("%d", mechanism)
+	baseTags["key_type"] = fmt.Sprintf("%d", key.keyType)
+	baseTags["key_label"] = key.label
 
 	// Measure SignInit operation
-	signInitTags := make(map[string]string)
+	signInitTags := getTagMap()
+	defer putTagMap(signInitTags)
+	
+	// Copy base tags efficiently
 	for k, v := range baseTags {
 		signInitTags[k] = v
 	}
@@ -307,11 +540,14 @@ func (p *PKCS11) Sign(session *Session, key *Object, mechanism uint, data string
 	)
 	
 	if measureErr != nil {
-		panic(fmt.Sprintf("Failed to initialize signing: %v", measureErr))
+		panic(fmt.Sprintf("%v: %v", ErrOperationFailed, measureErr))
 	}
 
 	// Measure Sign operation with data size
-	signTags := make(map[string]string)
+	signTags := getTagMap()
+	defer putTagMap(signTags)
+	
+	// Copy base tags efficiently
 	for k, v := range baseTags {
 		signTags[k] = v
 	}
@@ -333,7 +569,7 @@ func (p *PKCS11) Sign(session *Session, key *Object, mechanism uint, data string
 	)
 	
 	if measureErr != nil {
-		panic(fmt.Sprintf("Failed to sign data: %v", measureErr))
+		panic(fmt.Sprintf("%v: %v", ErrOperationFailed, measureErr))
 	}
 
 	// Track data in/out metrics for sign operation
@@ -351,7 +587,20 @@ func (p *PKCS11) Sign(session *Session, key *Object, mechanism uint, data string
 		signatureSize,
 	)
 
-	return base64.StdEncoding.EncodeToString(signature)
+	// Use optimized base64 encoding with buffer pool
+	buf := getBase64Buffer()
+	defer putBase64Buffer(buf)
+	
+	// Encode to base64 efficiently
+	encodedLen := base64.StdEncoding.EncodedLen(len(signature))
+	if cap(buf) < encodedLen {
+		buf = make([]byte, encodedLen)
+	} else {
+		buf = buf[:encodedLen]
+	}
+	
+	base64.StdEncoding.Encode(buf, signature)
+	return string(buf)
 }
 
 // Verify performs a signature verification operation (exported for JavaScript)
@@ -868,10 +1117,9 @@ func (p *PKCS11) CloseSession(session *Session) {
 
 // Close finalizes the PKCS#11 context (exported for JavaScript)
 func (p *PKCS11) Close() {
-	// Note: We don't finalize the global context here since it's shared
-	// The global context will be cleaned up when the process exits
-	// We only clean up the VU-specific reference
 	if p.ctx != nil {
+		// Release the reference to the global context
+		releaseGlobalCtx(p.libPath)
 		p.ctx = nil
 	}
 	runtime.SetFinalizer(p, nil)
@@ -880,6 +1128,35 @@ func (p *PKCS11) Close() {
 // finalize is called by the garbage collector
 func (p *PKCS11) finalize() {
 	p.Close()
+}
+
+// Shutdown gracefully shuts down all PKCS#11 contexts
+func Shutdown() {
+	setShutdown()
+	
+	globalCtxMutex.Lock()
+	defer globalCtxMutex.Unlock()
+	
+	log.Printf("Shutting down PKCS#11 contexts...")
+	
+	for libPath, ctx := range globalCtxMap {
+		if ctx != nil && globalInitMap[libPath] {
+			ctx.Finalize()
+			ctx.Destroy()
+			log.Printf("Finalized PKCS#11 context for library: %s", libPath)
+		}
+	}
+	
+	// Clear all maps
+	globalCtxMap = make(map[string]*pkcs11.Ctx)
+	globalInitMap = make(map[string]bool)
+	globalRefCount = make(map[string]*int64)
+	
+	globalLoginMutex.Lock()
+	globalLoginMap = make(map[string]map[uint]bool)
+	globalLoginMutex.Unlock()
+	
+	log.Printf("PKCS#11 shutdown complete")
 }
 
 // CleanupGlobalState cleans up global PKCS#11 state (for testing/cleanup)
