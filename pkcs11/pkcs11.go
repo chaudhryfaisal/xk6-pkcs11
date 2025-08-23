@@ -553,15 +553,13 @@ func (p *PKCS11) Sign(session *Session, key *Object, mechanism uint, data string
 	}
 	signTags["operation"] = "sign"
 	
-	measureErr = MeasureDurationWithDataSize(
+	measureErr = MeasureDuration(
 		p.vu.Context(),
 		p.vu.State().Samples,
 		p.registry,
 		p.metrics.SignCount,
 		p.metrics.SignDuration,
-		p.metrics.SignDataSize,
 		signTags,
-		dataSize,
 		func() error {
 			signature, err = p.ctx.Sign(session.handle, dataBytes)
 			return err
@@ -574,18 +572,21 @@ func (p *PKCS11) Sign(session *Session, key *Object, mechanism uint, data string
 
 	// Track data in/out metrics for sign operation
 	signatureSize := len(signature)
-	MeasureDataInOut(
-		p.vu.Context(),
-		p.vu.State().Samples,
-		p.registry,
-		p.metrics.SignDataInTotal,
-		p.metrics.SignDataOutTotal,
-		p.metrics.DataInTotal,
-		p.metrics.DataOutTotal,
-		signTags,
-		dataSize,
-		signatureSize,
+	totalDataSize := dataSize + signatureSize
+	
+	// Send individual metrics
+	metricSamples := getSampleSlice()
+	defer putSampleSlice(metricSamples)
+	
+	metricSamples = append(metricSamples,
+		MetricSample{Metric: p.metrics.SignDataIn, Value: float64(dataSize), Tags: signTags},
+		MetricSample{Metric: p.metrics.SignDataOut, Value: float64(signatureSize), Tags: signTags},
+		MetricSample{Metric: p.metrics.SignDataTotal, Value: float64(totalDataSize), Tags: signTags},
+		MetricSample{Metric: p.metrics.DataInTotal, Value: float64(dataSize), Tags: signTags},
+		MetricSample{Metric: p.metrics.DataOutTotal, Value: float64(signatureSize), Tags: signTags},
 	)
+	
+	SendMetrics(p.vu.Context(), p.vu.State().Samples, p.registry, metricSamples)
 
 	// Use optimized base64 encoding with buffer pool
 	buf := getBase64Buffer()
@@ -659,15 +660,13 @@ func (p *PKCS11) Verify(session *Session, key *Object, mechanism uint, data stri
 	verifyTags["operation"] = "verify"
 	
 	var verifyResult bool
-	measureErr = MeasureDurationWithDataSize(
+	measureErr = MeasureDuration(
 		p.vu.Context(),
 		p.vu.State().Samples,
 		p.registry,
 		p.metrics.VerifyCount,
 		p.metrics.VerifyDuration,
-		p.metrics.VerifyDataSize,
 		verifyTags,
-		dataSize,
 		func() error {
 			err = p.ctx.Verify(session.handle, dataBytes, sigBytes)
 			verifyResult = err == nil
@@ -682,18 +681,22 @@ func (p *PKCS11) Verify(session *Session, key *Object, mechanism uint, data stri
 
 	// Track data in/out metrics for verify operation
 	signatureSize := len(sigBytes)
-	MeasureDataInOut(
-		p.vu.Context(),
-		p.vu.State().Samples,
-		p.registry,
-		p.metrics.VerifyDataInTotal,
-		p.metrics.VerifySignatureSizeTotal,
-		p.metrics.DataInTotal,
-		p.metrics.DataOutTotal,
-		verifyTags,
-		dataSize,
-		signatureSize,
+	totalDataSize := dataSize + signatureSize
+	
+	// Send individual metrics
+	verifyMetricSamples := getSampleSlice()
+	defer putSampleSlice(verifyMetricSamples)
+	
+	verifyMetricSamples = append(verifyMetricSamples,
+		MetricSample{Metric: p.metrics.VerifyDataIn, Value: float64(dataSize), Tags: verifyTags},
+		MetricSample{Metric: p.metrics.VerifyDataOut, Value: float64(signatureSize), Tags: verifyTags},
+		MetricSample{Metric: p.metrics.VerifyDataTotal, Value: float64(totalDataSize), Tags: verifyTags},
+		MetricSample{Metric: p.metrics.VerifySignatureSizeTotal, Value: float64(signatureSize), Tags: verifyTags},
+		MetricSample{Metric: p.metrics.DataInTotal, Value: float64(dataSize), Tags: verifyTags},
+		MetricSample{Metric: p.metrics.DataOutTotal, Value: float64(signatureSize), Tags: verifyTags},
 	)
+	
+	SendMetrics(p.vu.Context(), p.vu.State().Samples, p.registry, verifyMetricSamples)
 
 	// Add verification result to tags for final metric
 	finalTags := make(map[string]string)
@@ -770,15 +773,13 @@ func (p *PKCS11) Encrypt(session *Session, key *Object, mechanism uint, data str
 	}
 	encryptTags["operation"] = "encrypt"
 	
-	measureErr = MeasureDurationWithDataSize(
+	measureErr = MeasureDuration(
 		p.vu.Context(),
 		p.vu.State().Samples,
 		p.registry,
 		p.metrics.EncryptCount,
 		p.metrics.EncryptDuration,
-		p.metrics.EncryptDataSize,
 		encryptTags,
-		dataSize,
 		func() error {
 			ciphertext, err = p.ctx.Encrypt(session.handle, dataBytes)
 			return err
@@ -791,18 +792,21 @@ func (p *PKCS11) Encrypt(session *Session, key *Object, mechanism uint, data str
 
 	// Track data in/out metrics for encrypt operation
 	ciphertextSize := len(ciphertext)
-	MeasureDataInOut(
-		p.vu.Context(),
-		p.vu.State().Samples,
-		p.registry,
-		p.metrics.EncryptDataInTotal,
-		p.metrics.EncryptDataOutTotal,
-		p.metrics.DataInTotal,
-		p.metrics.DataOutTotal,
-		encryptTags,
-		dataSize,
-		ciphertextSize,
+	totalDataSize := dataSize + ciphertextSize
+	
+	// Send individual metrics
+	encryptMetricSamples := getSampleSlice()
+	defer putSampleSlice(encryptMetricSamples)
+	
+	encryptMetricSamples = append(encryptMetricSamples,
+		MetricSample{Metric: p.metrics.EncryptDataIn, Value: float64(dataSize), Tags: encryptTags},
+		MetricSample{Metric: p.metrics.EncryptDataOut, Value: float64(ciphertextSize), Tags: encryptTags},
+		MetricSample{Metric: p.metrics.EncryptDataTotal, Value: float64(totalDataSize), Tags: encryptTags},
+		MetricSample{Metric: p.metrics.DataInTotal, Value: float64(dataSize), Tags: encryptTags},
+		MetricSample{Metric: p.metrics.DataOutTotal, Value: float64(ciphertextSize), Tags: encryptTags},
 	)
+	
+	SendMetrics(p.vu.Context(), p.vu.State().Samples, p.registry, encryptMetricSamples)
 
 	return base64.StdEncoding.EncodeToString(ciphertext)
 }
@@ -869,15 +873,13 @@ func (p *PKCS11) Decrypt(session *Session, key *Object, mechanism uint, cipherte
 	}
 	decryptTags["operation"] = "decrypt"
 	
-	measureErr = MeasureDurationWithDataSize(
+	measureErr = MeasureDuration(
 		p.vu.Context(),
 		p.vu.State().Samples,
 		p.registry,
 		p.metrics.DecryptCount,
 		p.metrics.DecryptDuration,
-		p.metrics.DecryptDataSize,
 		decryptTags,
-		dataSize,
 		func() error {
 			plaintext, err = p.ctx.Decrypt(session.handle, ciphertextBytes)
 			return err
@@ -890,18 +892,21 @@ func (p *PKCS11) Decrypt(session *Session, key *Object, mechanism uint, cipherte
 
 	// Track data in/out metrics for decrypt operation
 	plaintextSize := len(plaintext)
-	MeasureDataInOut(
-		p.vu.Context(),
-		p.vu.State().Samples,
-		p.registry,
-		p.metrics.DecryptDataInTotal,
-		p.metrics.DecryptDataOutTotal,
-		p.metrics.DataInTotal,
-		p.metrics.DataOutTotal,
-		decryptTags,
-		dataSize,
-		plaintextSize,
+	totalDataSize := dataSize + plaintextSize
+	
+	// Send individual metrics
+	decryptMetricSamples := getSampleSlice()
+	defer putSampleSlice(decryptMetricSamples)
+	
+	decryptMetricSamples = append(decryptMetricSamples,
+		MetricSample{Metric: p.metrics.DecryptDataIn, Value: float64(dataSize), Tags: decryptTags},
+		MetricSample{Metric: p.metrics.DecryptDataOut, Value: float64(plaintextSize), Tags: decryptTags},
+		MetricSample{Metric: p.metrics.DecryptDataTotal, Value: float64(totalDataSize), Tags: decryptTags},
+		MetricSample{Metric: p.metrics.DataInTotal, Value: float64(dataSize), Tags: decryptTags},
+		MetricSample{Metric: p.metrics.DataOutTotal, Value: float64(plaintextSize), Tags: decryptTags},
 	)
+	
+	SendMetrics(p.vu.Context(), p.vu.State().Samples, p.registry, decryptMetricSamples)
 
 	return string(plaintext)
 }
@@ -912,6 +917,9 @@ func (p *PKCS11) Digest(session *Session, mechanism uint, data string) string {
 		panic("PKCS#11 not initialized")
 	}
 	
+	dataBytes := []byte(data)
+	dataSize := len(dataBytes)
+	
 	// Initialize digest operation
 	p.DigestInit(session, mechanism)
 	
@@ -919,7 +927,33 @@ func (p *PKCS11) Digest(session *Session, mechanism uint, data string) string {
 	p.DigestUpdate(session, data)
 	
 	// Finalize and get result
-	return p.DigestFinal(session)
+	result := p.DigestFinal(session)
+	
+	// Calculate and record the total data size (input + output) for the complete digest operation
+	resultBytes, err := base64.StdEncoding.DecodeString(result)
+	if err == nil {
+		outputSize := len(resultBytes)
+		totalDataSize := dataSize + outputSize
+		
+		// Send the correct total metric
+		tags := map[string]string{
+			"lib_path":  p.libPath,
+			"slot_id":   fmt.Sprintf("%d", session.slotID),
+			"mechanism": fmt.Sprintf("0x%08X", mechanism),
+			"operation": "digest_complete",
+		}
+		
+		metricSamples := getSampleSlice()
+		defer putSampleSlice(metricSamples)
+		
+		metricSamples = append(metricSamples,
+			MetricSample{Metric: p.metrics.DigestDataTotal, Value: float64(totalDataSize), Tags: tags},
+		)
+		
+		SendMetrics(p.vu.Context(), p.vu.State().Samples, p.registry, metricSamples)
+	}
+	
+	return result
 }
 
 // DigestInit initializes a message digest operation (exported for JavaScript)
@@ -965,17 +999,30 @@ func (p *PKCS11) DigestUpdate(session *Session, data string) {
 		"operation": "digest_update",
 	}
 	
-	measureErr := MeasureDurationWithDataSize(
+	measureErr := MeasureDuration(
 		p.vu.Context(),
 		p.vu.State().Samples,
 		p.registry,
-		p.metrics.DigestUpdateCount, p.metrics.DigestUpdateDuration, p.metrics.DigestDataSize,
+		p.metrics.DigestUpdateCount, p.metrics.DigestUpdateDuration,
 		tags,
-		len(dataBytes),
 		func() error {
 			return p.ctx.DigestUpdate(session.handle, dataBytes)
 		},
 	)
+	
+	// Track input data for digest operation
+	digestInputSize := len(dataBytes)
+	
+	// Send individual metrics
+	digestInputMetricSamples := getSampleSlice()
+	defer putSampleSlice(digestInputMetricSamples)
+	
+	digestInputMetricSamples = append(digestInputMetricSamples,
+		MetricSample{Metric: p.metrics.DigestDataIn, Value: float64(digestInputSize), Tags: tags},
+		MetricSample{Metric: p.metrics.DataInTotal, Value: float64(digestInputSize), Tags: tags},
+	)
+	
+	SendMetrics(p.vu.Context(), p.vu.State().Samples, p.registry, digestInputMetricSamples)
 	
 	if measureErr != nil {
 		panic(fmt.Sprintf("digest update failed: %v", measureErr))
@@ -1013,13 +1060,19 @@ func (p *PKCS11) DigestFinal(session *Session) string {
 		panic(fmt.Sprintf("digest final failed: %v", measureErr))
 	}
 
-	// Track output data
-	MeasureDataInOut(p.vu.Context(), p.vu.State().Samples, p.registry,
-		nil, p.metrics.DigestDataOutTotal,
-		nil, p.metrics.DataOutTotal,
-		tags,
-		0, len(digestBytes),
+	// Track output data for digest operation
+	digestSize := len(digestBytes)
+	
+	// Send individual metrics
+	digestMetricSamples := getSampleSlice()
+	defer putSampleSlice(digestMetricSamples)
+	
+	digestMetricSamples = append(digestMetricSamples,
+		MetricSample{Metric: p.metrics.DigestDataOut, Value: float64(digestSize), Tags: tags},
+		MetricSample{Metric: p.metrics.DataOutTotal, Value: float64(digestSize), Tags: tags},
 	)
+	
+	SendMetrics(p.vu.Context(), p.vu.State().Samples, p.registry, digestMetricSamples)
 
 	return base64.StdEncoding.EncodeToString(digestBytes)
 }
@@ -1075,15 +1128,12 @@ func (p *PKCS11) Hmac(session *Session, key *Object, mechanism uint, data string
 	}
 	hmacTags["operation"] = "hmac"
 	
-	measureErr = MeasureDurationWithDataInOut(
+	measureErr = MeasureDuration(
 		p.vu.Context(),
 		p.vu.State().Samples,
 		p.registry,
 		p.metrics.HMACCount, p.metrics.HMACDuration,
-		p.metrics.HMACDataInTotal, p.metrics.HMACDataOutTotal,
-		p.metrics.DataInTotal, p.metrics.DataOutTotal,
 		hmacTags,
-		len(dataBytes), 0, // dataOutSize will be updated after operation
 		func() error {
 			// Use Sign operation for HMAC (HMAC is a type of signing operation in PKCS#11)
 			hmacBytes, err = p.ctx.Sign(session.handle, dataBytes)
@@ -1095,13 +1145,23 @@ func (p *PKCS11) Hmac(session *Session, key *Object, mechanism uint, data string
 		panic(fmt.Sprintf("HMAC operation failed: %v", measureErr))
 	}
 
-	// Update the data out size metric
-	MeasureDataInOut(p.vu.Context(), p.vu.State().Samples, p.registry,
-		nil, p.metrics.HMACDataOutTotal,
-		nil, p.metrics.DataOutTotal,
-		hmacTags,
-		0, len(hmacBytes),
+	// Track data in/out metrics for HMAC operation
+	hmacSize := len(hmacBytes)
+	totalDataSize := len(dataBytes) + hmacSize
+	
+	// Send individual metrics
+	hmacMetricSamples := getSampleSlice()
+	defer putSampleSlice(hmacMetricSamples)
+	
+	hmacMetricSamples = append(hmacMetricSamples,
+		MetricSample{Metric: p.metrics.HMACDataIn, Value: float64(len(dataBytes)), Tags: hmacTags},
+		MetricSample{Metric: p.metrics.HMACDataOut, Value: float64(hmacSize), Tags: hmacTags},
+		MetricSample{Metric: p.metrics.HMACDataTotal, Value: float64(totalDataSize), Tags: hmacTags},
+		MetricSample{Metric: p.metrics.DataInTotal, Value: float64(len(dataBytes)), Tags: hmacTags},
+		MetricSample{Metric: p.metrics.DataOutTotal, Value: float64(hmacSize), Tags: hmacTags},
 	)
+	
+	SendMetrics(p.vu.Context(), p.vu.State().Samples, p.registry, hmacMetricSamples)
 
 	return base64.StdEncoding.EncodeToString(hmacBytes)
 }

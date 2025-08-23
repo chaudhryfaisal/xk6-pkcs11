@@ -50,7 +50,7 @@ func BenchmarkMetricsCollection(b *testing.B) {
 
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
-			MeasureDurationWithDataSize(ctx, samples, registry, pkcs11Metrics.SignCount, pkcs11Metrics.SignDuration, pkcs11Metrics.SignDataSize, tags, 1024, operation)
+			MeasureDuration(ctx, samples, registry, pkcs11Metrics.SignCount, pkcs11Metrics.SignDuration, tags, operation)
 		}
 	})
 }
