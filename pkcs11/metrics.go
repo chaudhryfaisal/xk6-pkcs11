@@ -99,26 +99,26 @@ type PKCS11Metrics struct {
 	DataInRate      *metrics.Metric  // Rate of input data processing (bytes/sec)
 	DataOutRate     *metrics.Metric  // Rate of output data processing (bytes/sec)
 	
-	// Operation-specific input/output data metrics
-	SignDataIn      *metrics.Metric  // Input data size for sign operations
-	SignDataOut     *metrics.Metric  // Output signature size for sign operations
+	// Operation-specific input/output data metrics (total counters)
+	SignDataInTotal      *metrics.Metric  // Total input data size for sign operations
+	SignDataOutTotal     *metrics.Metric  // Total output signature size for sign operations
 	
-	VerifyDataIn    *metrics.Metric  // Input data size for verify operations
-	VerifySignatureSize *metrics.Metric  // Signature size for verify operations
+	VerifyDataInTotal    *metrics.Metric  // Total input data size for verify operations
+	VerifySignatureSizeTotal *metrics.Metric  // Total signature size for verify operations
 	
-	EncryptDataIn   *metrics.Metric  // Input plaintext size for encrypt operations
-	EncryptDataOut  *metrics.Metric  // Output ciphertext size for encrypt operations
+	EncryptDataInTotal   *metrics.Metric  // Total input plaintext size for encrypt operations
+	EncryptDataOutTotal  *metrics.Metric  // Total output ciphertext size for encrypt operations
 	
-	DecryptDataIn   *metrics.Metric  // Input ciphertext size for decrypt operations
-	DecryptDataOut  *metrics.Metric  // Output plaintext size for decrypt operations
+	DecryptDataInTotal   *metrics.Metric  // Total input ciphertext size for decrypt operations
+	DecryptDataOutTotal  *metrics.Metric  // Total output plaintext size for decrypt operations
 	
-	// Digest operation input/output data metrics
-	DigestDataIn    *metrics.Metric  // Input data size for digest operations
-	DigestDataOut   *metrics.Metric  // Output hash size for digest operations
+	// Digest operation input/output data metrics (total counters)
+	DigestDataInTotal    *metrics.Metric  // Total input data size for digest operations
+	DigestDataOutTotal   *metrics.Metric  // Total output hash size for digest operations
 	
-	// HMAC operation input/output data metrics
-	HMACDataIn      *metrics.Metric  // Input data size for HMAC operations
-	HMACDataOut     *metrics.Metric  // Output HMAC size for HMAC operations
+	// HMAC operation input/output data metrics (total counters)
+	HMACDataInTotal      *metrics.Metric  // Total input data size for HMAC operations
+	HMACDataOutTotal     *metrics.Metric  // Total output HMAC size for HMAC operations
 	
 	// Session management metrics
 	CloseSessionCount    *metrics.Metric
@@ -216,26 +216,26 @@ func NewPKCS11Metrics(registry *metrics.Registry) *PKCS11Metrics {
 		DataInRate:      registry.MustNewMetric("pkcs11_data_in_rate", metrics.Rate, metrics.Data),
 		DataOutRate:     registry.MustNewMetric("pkcs11_data_out_rate", metrics.Rate, metrics.Data),
 		
-		// Operation-specific input/output data metrics
-		SignDataIn:      registry.MustNewMetric("pkcs11_sign_data_in", metrics.Trend, metrics.Data),
-		SignDataOut:     registry.MustNewMetric("pkcs11_sign_data_out", metrics.Trend, metrics.Data),
+		// Operation-specific input/output data metrics (total counters)
+		SignDataInTotal:      registry.MustNewMetric("pkcs11_sign_data_in_total", metrics.Counter, metrics.Data),
+		SignDataOutTotal:     registry.MustNewMetric("pkcs11_sign_data_out_total", metrics.Counter, metrics.Data),
 		
-		VerifyDataIn:    registry.MustNewMetric("pkcs11_verify_data_in", metrics.Trend, metrics.Data),
-		VerifySignatureSize: registry.MustNewMetric("pkcs11_verify_signature_size", metrics.Trend, metrics.Data),
+		VerifyDataInTotal:    registry.MustNewMetric("pkcs11_verify_data_in_total", metrics.Counter, metrics.Data),
+		VerifySignatureSizeTotal: registry.MustNewMetric("pkcs11_verify_signature_size_total", metrics.Counter, metrics.Data),
 		
-		EncryptDataIn:   registry.MustNewMetric("pkcs11_encrypt_data_in", metrics.Trend, metrics.Data),
-		EncryptDataOut:  registry.MustNewMetric("pkcs11_encrypt_data_out", metrics.Trend, metrics.Data),
+		EncryptDataInTotal:   registry.MustNewMetric("pkcs11_encrypt_data_in_total", metrics.Counter, metrics.Data),
+		EncryptDataOutTotal:  registry.MustNewMetric("pkcs11_encrypt_data_out_total", metrics.Counter, metrics.Data),
 		
-		DecryptDataIn:   registry.MustNewMetric("pkcs11_decrypt_data_in", metrics.Trend, metrics.Data),
-		DecryptDataOut:  registry.MustNewMetric("pkcs11_decrypt_data_out", metrics.Trend, metrics.Data),
+		DecryptDataInTotal:   registry.MustNewMetric("pkcs11_decrypt_data_in_total", metrics.Counter, metrics.Data),
+		DecryptDataOutTotal:  registry.MustNewMetric("pkcs11_decrypt_data_out_total", metrics.Counter, metrics.Data),
 		
-		// Digest operation input/output data metrics
-		DigestDataIn:    registry.MustNewMetric("pkcs11_digest_data_in", metrics.Trend, metrics.Data),
-		DigestDataOut:   registry.MustNewMetric("pkcs11_digest_data_out", metrics.Trend, metrics.Data),
+		// Digest operation input/output data metrics (total counters)
+		DigestDataInTotal:    registry.MustNewMetric("pkcs11_digest_data_in_total", metrics.Counter, metrics.Data),
+		DigestDataOutTotal:   registry.MustNewMetric("pkcs11_digest_data_out_total", metrics.Counter, metrics.Data),
 		
-		// HMAC operation input/output data metrics
-		HMACDataIn:      registry.MustNewMetric("pkcs11_hmac_data_in", metrics.Trend, metrics.Data),
-		HMACDataOut:     registry.MustNewMetric("pkcs11_hmac_data_out", metrics.Trend, metrics.Data),
+		// HMAC operation input/output data metrics (total counters)
+		HMACDataInTotal:      registry.MustNewMetric("pkcs11_hmac_data_in_total", metrics.Counter, metrics.Data),
+		HMACDataOutTotal:     registry.MustNewMetric("pkcs11_hmac_data_out_total", metrics.Counter, metrics.Data),
 		
 		// Session management metrics
 		CloseSessionCount:    registry.MustNewMetric("pkcs11_close_session_count", metrics.Counter),
